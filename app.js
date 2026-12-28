@@ -248,6 +248,9 @@
         const errJson = await res.json();
         if (errJson && errJson.message) detail = errJson.message;
       } catch {}
+      if (res.status === 403 && /rate limit/i.test(detail)) {
+        throw new Error("GitHub 临时请求次数已达上限，本地进度已安全保存，请约 1 小时后再点「立即同步」");
+      }
       throw new Error(`GitHub 接口错误：${detail}`);
     }
     return res.json();
@@ -429,7 +432,7 @@
       const mode = pendingForcePush ? "push" : "smart";
       pendingForcePush = false;
       runSync(mode, true);
-    }, 1500);
+    }, 3000);
   }
 
   function encodeSyncPayload(obj) {
@@ -1546,10 +1549,13 @@
     });
   }
 
-  // Auto sync when tab regains focus
+  // Auto sync when tab regains focus (with 15s cooldown to avoid excessive requests)
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible" && isSyncConfigured()) {
-      runSync("smart", true);
+      const elapsed = Date.now() - (syncConfig.lastSyncedAt || 0);
+      if (elapsed > 15000) {
+        runSync("smart", true);
+      }
     }
   });
 
