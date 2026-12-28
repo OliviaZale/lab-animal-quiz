@@ -329,17 +329,27 @@
     }
   }
 
-  function applyLoadedStateToUI() {
+  function applyLoadedStateToUI(jumpToSaved = false) {
     applyTheme();
-    currentCat = state.lastCat || "all";
-    currentMode = state.lastMode || "practice";
-    document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.mode === currentMode);
-    });
-    if (!mockExam) {
-      switchCategory(currentCat, false);
-    } else {
-      updateCategoryBadges();
+    if (jumpToSaved) {
+      currentCat = state.lastCat || "all";
+      currentMode = state.lastMode || "practice";
+      document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === currentMode);
+      });
+      if (!mockExam) {
+        switchCategory(currentCat, false, { persist: false });
+      } else {
+        updateCategoryBadges();
+      }
+      return;
+    }
+
+    // Background merge: never interrupt user's current question or reshuffle random mode
+    updateCategoryBadges();
+    updateProgressBar();
+    if (!mockExam && currentList.length > 0) {
+      renderCurrentQuestion({ persist: false });
     }
   }
 
@@ -364,7 +374,7 @@
         if (remote) {
           state = normalizeState(remote);
           saveState({ triggerSync: false, preserveUpdatedAt: true });
-          applyLoadedStateToUI();
+          applyLoadedStateToUI(true);
         }
       } else {
         const remote = await pullFromCloud();
@@ -378,12 +388,12 @@
           if (localCount === 0 && remoteCount > 0) {
             state = remoteNorm;
             saveState({ triggerSync: false, preserveUpdatedAt: true });
-            applyLoadedStateToUI();
+            applyLoadedStateToUI(true);
           } else if (remoteNorm.updatedAt !== state.updatedAt || remoteCount !== localCount) {
             state = mergeStates(state, remoteNorm);
             saveState({ triggerSync: false, preserveUpdatedAt: true });
             await pushToCloud(state);
-            applyLoadedStateToUI();
+            applyLoadedStateToUI(false);
           }
         }
       }
@@ -544,11 +554,13 @@
     $("bankSummary").textContent = `共 ${ALL_QUESTIONS.length} 题（判断 ${tfCount} · 单选 ${scCount} · 多选 ${mcCount}）`;
   }
 
-  function switchCategory(cat, resetPos = false) {
+  function switchCategory(cat, resetPos = false, opts = {}) {
+    const { persist = true } = opts;
     if (mockExam && !mockExam.finished) {
       if (!confirm("当前正在模拟考试中，切换分类将退出本次模拟考，确定继续吗？")) return;
       exitMockExam(false);
     }
+    const catChanged = state.lastCat !== cat;
     currentCat = cat;
     state.lastCat = cat;
     let list = getQuestionsByCategory(cat);
@@ -560,14 +572,16 @@
     const savedPos = resetPos ? 0 : (state.positions[cat] || 0);
     currentIndex = Math.min(Math.max(0, savedPos), Math.max(0, currentList.length - 1));
     multiDraft.clear();
-    saveState();
+    if (persist && (catChanged || resetPos)) {
+      saveState();
+    }
 
     // Update active tab UI
     document.querySelectorAll("#categoryTabs .tab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.cat === cat);
     });
 
-    renderCurrentQuestion();
+    renderCurrentQuestion({ persist });
   }
 
   function switchMode(mode) {
@@ -632,7 +646,8 @@
     $("progressFill").style.width = `${pct}%`;
   }
 
-  function renderCurrentQuestion() {
+  function renderCurrentQuestion(opts = {}) {
+    const { persist = true } = opts;
     clearTimeout(autoNextTimer);
     updateCategoryBadges();
     updateProgressBar();
@@ -661,7 +676,7 @@
     $("questionCard").classList.remove("hidden");
 
     const q = list[currentIndex];
-    if (!mockExam && currentMode !== "random") {
+    if (persist && !mockExam && currentMode !== "random" && state.positions[currentCat] !== currentIndex) {
       state.positions[currentCat] = currentIndex;
       saveState();
     }
@@ -1546,7 +1561,7 @@
   document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.mode === currentMode);
   });
-  switchCategory(currentCat, false);
+  switchCategory(currentCat, false, { persist: false });
   if (isSyncConfigured()) {
     runSync("smart", !importedFromLink);
   }
