@@ -1,0 +1,1553 @@
+(function () {
+  "use strict";
+
+  const STORAGE_KEY = "lab_animal_quiz_progress_v1";
+  const SYNC_CONFIG_KEY = "lab_animal_quiz_sync_config_v1";
+  const GIST_FILENAME = "lab-animal-quiz-progress.json";
+  const TYPE_LABELS = {
+    tf: "判断题",
+    single: "单选题",
+    multi: "多选题",
+  };
+
+  // Load questions from global QUESTION_BANK
+  const ALL_QUESTIONS = (window.QUESTION_BANK || []).map((q, idx) => ({
+    ...q,
+    id: q.id || `${q.type}_${q.num}_${idx}`,
+  }));
+
+  const QUESTION_MAP = new Map(ALL_QUESTIONS.map((q) => [q.id, q]));
+
+  // Default persisted state
+  function createDefaultState() {
+    return {
+      records: {}, // id -> { selected, isCorrect, wrongCount, updatedAt }
+      wrongBook: [], // array of question ids
+      stars: [], // array of question ids
+      notes: {}, // id -> string
+      lastCat: "all",
+      lastMode: "practice",
+      positions: {}, // cat -> index
+      settings: {
+        theme: "light",
+        autoNext: false,
+        autoRemoveWrong: true,
+      },
+      examHistory: [],
+      updatedAt: 0,
+    };
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return createDefaultState();
+      const parsed = JSON.parse(raw);
+      return {
+        ...createDefaultState(),
+        ...parsed,
+        settings: {
+          ...createDefaultState().settings,
+          ...(parsed.settings || {}),
+        },
+      };
+    } catch (e) {
+      console.warn("Failed to load state:", e);
+      return createDefaultState();
+    }
+  }
+
+  let state = loadState();
+
+  function saveState(opts = {}) {
+    const { triggerSync = true, forcePush = false, preserveUpdatedAt = false } = opts;
+    if (!preserveUpdatedAt) {
+      state.updatedAt = Date.now();
+    }
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      console.error("Failed to save state:", e);
+    }
+    if (triggerSync && isSyncConfigured()) {
+      scheduleAutoSync(forcePush);
+    }
+  }
+
+  // ================= Cloud Sync Engine =================
+  function loadSyncConfig() {
+    try {
+      const raw = localStorage.getItem(SYNC_CONFIG_KEY);
+      if (!raw) return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0 };
+      return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0, ...JSON.parse(raw) };
+    } catch {
+      return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0 };
+    }
+  }
+
+  let syncConfig = loadSyncConfig();
+  let syncStatus = "idle"; // idle | syncing | synced | error
+  let syncErrorMsg = "";
+  let syncDebounceTimer = null;
+  let syncInFlight = false;
+  let pendingForcePush = false;
+
+  function saveSyncConfig() {
+    try {
+      localStorage.setItem(SYNC_CONFIG_KEY, JSON.stringify(syncConfig));
+    } catch (e) {
+      console.error("Failed to save sync config:", e);
+    }
+  }
+
+  function isSyncConfigured() {
+    if (syncConfig.provider === "gist") return Boolean(syncConfig.token && syncConfig.gistId);
+    if (syncConfig.provider === "cf") return Boolean(syncConfig.cfCode);
+    return false;
+  }
+
+  function updateSyncIndicator() {
+    const dot = $("syncDot");
+    const label = $("syncBtnLabel");
+    if (!dot || !label) return;
+    dot.className = "sync-dot";
+    if (!isSyncConfigured()) {
+      label.textContent = "云同步";
+      return;
+    }
+    if (syncStatus === "syncing") {
+      dot.classList.add("is-syncing");
+      label.textContent = "同步中";
+    } else if (syncStatus === "error") {
+      dot.classList.add("is-error");
+      label.textContent = "同步异常";
+    } else {
+      dot.classList.add("is-synced");
+      label.textContent = "已同步";
+    }
+  }
+
+  function refreshSyncModalUI() {
+    const configured = isSyncConfigured();
+    const statusText = $("syncStatusText");
+    const lastTime = $("syncLastTime");
+    const connectedBox = $("syncConnectedActions");
+    if (!statusText) return;
+
+    if (configured) {
+      const providerName = syncConfig.provider === "gist" ? "GitHub 私有云" : `Cloudflare 口令 (${syncConfig.cfCode})`;
+      if (syncStatus === "syncing") {
+        statusText.textContent = `正在同步（${providerName}）...`;
+      } else if (syncStatus === "error") {
+        statusText.textContent = `同步失败：${syncErrorMsg || "请检查网络或配置"}`;
+      } else {
+        statusText.textContent = `已连接 · ${providerName}`;
+      }
+      lastTime.textContent = syncConfig.lastSyncedAt
+        ? `上次同步：${new Date(syncConfig.lastSyncedAt).toLocaleString()}`
+        : "已开启自动同步，答题后将自动上传至云端。";
+      connectedBox.classList.remove("hidden");
+    } else {
+      statusText.textContent = "未开启（仅保存在本机浏览器）";
+      lastTime.textContent = "开启后，电脑与手机端答题、错题本、收藏、笔记将自动实时同步。";
+      connectedBox.classList.add("hidden");
+    }
+
+    $("inputGistToken").value = syncConfig.token || "";
+    $("inputGistId").value = syncConfig.gistId || "";
+    $("inputCfCode").value = syncConfig.cfCode || "";
+    setSyncProviderTab(syncConfig.provider || "gist");
+  }
+
+  function setSyncProviderTab(provider) {
+    document.querySelectorAll("#syncProviderTabs .sync-tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.provider === provider);
+    });
+    $("syncPanelGist").classList.toggle("hidden", provider !== "gist");
+    $("syncPanelCf").classList.toggle("hidden", provider !== "cf");
+  }
+
+  function normalizeState(obj) {
+    const def = createDefaultState();
+    if (!obj || typeof obj !== "object") return def;
+    return {
+      ...def,
+      ...obj,
+      records: obj.records && typeof obj.records === "object" ? obj.records : {},
+      wrongBook: Array.isArray(obj.wrongBook) ? obj.wrongBook : [],
+      stars: Array.isArray(obj.stars) ? obj.stars : [],
+      notes: obj.notes && typeof obj.notes === "object" ? obj.notes : {},
+      positions: obj.positions && typeof obj.positions === "object" ? obj.positions : {},
+      examHistory: Array.isArray(obj.examHistory) ? obj.examHistory : [],
+      settings: { ...def.settings, ...(obj.settings || {}) },
+      updatedAt: Number(obj.updatedAt) || 0,
+    };
+  }
+
+  function mergeStates(localRaw, remoteRaw) {
+    const local = normalizeState(localRaw);
+    const remote = normalizeState(remoteRaw);
+    const remoteNewer = remote.updatedAt > local.updatedAt;
+
+    // Merge records per question by latest updatedAt
+    const mergedRecords = { ...local.records };
+    for (const [id, rRec] of Object.entries(remote.records)) {
+      const lRec = mergedRecords[id];
+      if (!lRec) {
+        mergedRecords[id] = rRec;
+      } else {
+        const latest = (rRec.updatedAt || 0) >= (lRec.updatedAt || 0) ? rRec : lRec;
+        mergedRecords[id] = {
+          ...latest,
+          wrongCount: Math.max(lRec.wrongCount || 0, rRec.wrongCount || 0),
+        };
+      }
+    }
+
+    // Merge notes (prefer non-empty, or newer state if both non-empty)
+    const mergedNotes = { ...local.notes };
+    for (const [id, rNote] of Object.entries(remote.notes)) {
+      const lNote = mergedNotes[id];
+      if (!lNote || (rNote && remoteNewer)) {
+        if (rNote) mergedNotes[id] = rNote;
+      }
+    }
+
+    // Merge examHistory deduplicated by date
+    const histMap = new Map();
+    [...local.examHistory, ...remote.examHistory].forEach((h) => {
+      if (h && h.date) histMap.set(h.date, h);
+    });
+    const mergedHistory = Array.from(histMap.values())
+      .sort((a, b) => b.date - a.date)
+      .slice(0, 20);
+
+    const primary = remoteNewer ? remote : local;
+    return {
+      ...primary,
+      records: mergedRecords,
+      notes: mergedNotes,
+      examHistory: mergedHistory,
+      updatedAt: Math.max(local.updatedAt, remote.updatedAt, Date.now()),
+    };
+  }
+
+  async function githubApi(path, token, options = {}) {
+    const res = await fetch(`https://api.github.com${path}`, {
+      ...options,
+      headers: {
+        Accept: "application/vnd.github+json",
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        ...(options.headers || {}),
+      },
+    });
+    if (!res.ok) {
+      let detail = `HTTP ${res.status}`;
+      try {
+        const errJson = await res.json();
+        if (errJson && errJson.message) detail = errJson.message;
+      } catch {}
+      throw new Error(`GitHub 接口错误：${detail}`);
+    }
+    return res.json();
+  }
+
+  async function findOrCreateGist(token, existingId) {
+    if (existingId) {
+      try {
+        const g = await githubApi(`/gists/${existingId}`, token);
+        if (g && g.id) return g.id;
+      } catch {}
+    }
+    const list = await githubApi("/gists?per_page=100", token);
+    const found = list.find((g) => g.files && g.files[GIST_FILENAME]);
+    if (found) return found.id;
+
+    const created = await githubApi("/gists", token, {
+      method: "POST",
+      body: JSON.stringify({
+        description: "实验动物学刷题网站 - 云端同步进度（请勿公开）",
+        public: false,
+        files: {
+          [GIST_FILENAME]: {
+            content: JSON.stringify(state, null, 2),
+          },
+        },
+      }),
+    });
+    return created.id;
+  }
+
+  async function pullFromCloud() {
+    if (syncConfig.provider === "gist") {
+      const g = await githubApi(`/gists/${syncConfig.gistId}`, syncConfig.token);
+      const file = g.files && g.files[GIST_FILENAME];
+      if (!file) return null;
+      let text = file.content;
+      if (file.truncated && file.raw_url) {
+        const r = await fetch(file.raw_url);
+        text = await r.text();
+      }
+      if (!text || !text.trim()) return null;
+      return JSON.parse(text);
+    }
+    if (syncConfig.provider === "cf") {
+      const res = await fetch(`/api/sync?code=${encodeURIComponent(syncConfig.cfCode)}`, {
+        method: "GET",
+        cache: "no-store",
+      });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`云端服务不可用 (HTTP ${res.status})，请确认已部署在 Cloudflare Pages 并绑定 QUIZ_KV`);
+      const json = await res.json();
+      return json && json.data ? json.data : null;
+    }
+    return null;
+  }
+
+  async function pushToCloud(data) {
+    if (syncConfig.provider === "gist") {
+      await githubApi(`/gists/${syncConfig.gistId}`, syncConfig.token, {
+        method: "PATCH",
+        body: JSON.stringify({
+          files: {
+            [GIST_FILENAME]: {
+              content: JSON.stringify(data),
+            },
+          },
+        }),
+      });
+      return;
+    }
+    if (syncConfig.provider === "cf") {
+      const res = await fetch(`/api/sync?code=${encodeURIComponent(syncConfig.cfCode)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ data }),
+      });
+      if (!res.ok) throw new Error(`上传失败 (HTTP ${res.status})，请确认 Cloudflare KV 绑定正常`);
+    }
+  }
+
+  function applyLoadedStateToUI() {
+    applyTheme();
+    currentCat = state.lastCat || "all";
+    currentMode = state.lastMode || "practice";
+    document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mode === currentMode);
+    });
+    if (!mockExam) {
+      switchCategory(currentCat, false);
+    } else {
+      updateCategoryBadges();
+    }
+  }
+
+  async function runSync(mode = "smart", silent = true) {
+    // mode: "smart" | "pull" | "push"
+    if (!isSyncConfigured()) return false;
+    if (syncInFlight) {
+      if (mode === "push") pendingForcePush = true;
+      return false;
+    }
+    syncInFlight = true;
+    syncStatus = "syncing";
+    syncErrorMsg = "";
+    updateSyncIndicator();
+    refreshSyncModalUI();
+
+    try {
+      if (mode === "push") {
+        await pushToCloud(state);
+      } else if (mode === "pull") {
+        const remote = await pullFromCloud();
+        if (remote) {
+          state = normalizeState(remote);
+          saveState({ triggerSync: false, preserveUpdatedAt: true });
+          applyLoadedStateToUI();
+        }
+      } else {
+        const remote = await pullFromCloud();
+        if (!remote) {
+          await pushToCloud(state);
+        } else {
+          const remoteNorm = normalizeState(remote);
+          const localCount = Object.keys(state.records).length;
+          const remoteCount = Object.keys(remoteNorm.records).length;
+
+          if (localCount === 0 && remoteCount > 0) {
+            state = remoteNorm;
+            saveState({ triggerSync: false, preserveUpdatedAt: true });
+            applyLoadedStateToUI();
+          } else if (remoteNorm.updatedAt !== state.updatedAt || remoteCount !== localCount) {
+            state = mergeStates(state, remoteNorm);
+            saveState({ triggerSync: false, preserveUpdatedAt: true });
+            await pushToCloud(state);
+            applyLoadedStateToUI();
+          }
+        }
+      }
+
+      syncConfig.lastSyncedAt = Date.now();
+      saveSyncConfig();
+      syncStatus = "synced";
+      updateSyncIndicator();
+      refreshSyncModalUI();
+      if (!silent) showToast("☁️ 云端同步完成！");
+      return true;
+    } catch (err) {
+      console.error("Cloud sync error:", err);
+      syncStatus = "error";
+      syncErrorMsg = err.message || "网络异常";
+      updateSyncIndicator();
+      refreshSyncModalUI();
+      if (!silent) showToast(`同步失败：${syncErrorMsg}`);
+      return false;
+    } finally {
+      syncInFlight = false;
+      if (pendingForcePush) {
+        pendingForcePush = false;
+        scheduleAutoSync(true);
+      }
+    }
+  }
+
+  function scheduleAutoSync(forcePush = false) {
+    clearTimeout(syncDebounceTimer);
+    if (forcePush) pendingForcePush = true;
+    syncDebounceTimer = setTimeout(() => {
+      const mode = pendingForcePush ? "push" : "smart";
+      pendingForcePush = false;
+      runSync(mode, true);
+    }, 1500);
+  }
+
+  function encodeSyncPayload(obj) {
+    return btoa(unescape(encodeURIComponent(JSON.stringify(obj))));
+  }
+
+  function decodeSyncPayload(str) {
+    return JSON.parse(decodeURIComponent(escape(atob(str))));
+  }
+
+  function tryImportSyncFromHash() {
+    if (!location.hash || !location.hash.startsWith("#sync=")) return false;
+    try {
+      const raw = decodeURIComponent(location.hash.slice(6));
+      const payload = decodeSyncPayload(raw);
+      if (payload.provider === "gist" && payload.token && payload.gistId) {
+        syncConfig = {
+          provider: "gist",
+          token: payload.token,
+          gistId: payload.gistId,
+          cfCode: "",
+          lastSyncedAt: 0,
+        };
+      } else if (payload.provider === "cf" && payload.cfCode) {
+        syncConfig = {
+          provider: "cf",
+          token: "",
+          gistId: "",
+          cfCode: payload.cfCode,
+          lastSyncedAt: 0,
+        };
+      } else {
+        return false;
+      }
+      saveSyncConfig();
+      history.replaceState(null, "", location.pathname + location.search);
+      showToast("🔗 已自动绑定云端同步，正在拉取进度...");
+      return true;
+    } catch (e) {
+      console.warn("Invalid sync link hash:", e);
+      return false;
+    }
+  }
+
+  // Runtime UI state
+  let currentCat = state.lastCat || "all";
+  let currentMode = state.lastMode || "practice"; // practice | recite | random
+  let currentList = [];
+  let currentIndex = 0;
+  let multiDraft = new Set();
+  let peekedIds = new Set();
+  let autoNextTimer = null;
+
+  // Mock Exam state
+  let mockExam = null; // { questions: [], answers: {}, startTime, durationSec, timerId, finished }
+
+  // DOM helpers
+  const $ = (id) => document.getElementById(id);
+
+  // Toast
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.remove("hidden");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add("hidden"), 2200);
+  }
+
+  // Theme
+  function applyTheme() {
+    const isDark = state.settings.theme === "dark";
+    document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
+    $("btnTheme").textContent = isDark ? "☀️" : "🌙";
+  }
+
+  // Shuffle helper (Fisher-Yates)
+  function shuffle(arr) {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
+  }
+
+  // Build question list for active category
+  function getQuestionsByCategory(cat) {
+    switch (cat) {
+      case "tf":
+        return ALL_QUESTIONS.filter((q) => q.type === "tf");
+      case "single":
+        return ALL_QUESTIONS.filter((q) => q.type === "single");
+      case "multi":
+        return ALL_QUESTIONS.filter((q) => q.type === "multi");
+      case "wrong":
+        return state.wrongBook.map((id) => QUESTION_MAP.get(id)).filter(Boolean);
+      case "star":
+        return state.stars.map((id) => QUESTION_MAP.get(id)).filter(Boolean);
+      case "unanswered":
+        return ALL_QUESTIONS.filter((q) => !state.records[q.id]);
+      default:
+        return ALL_QUESTIONS.slice();
+    }
+  }
+
+  function updateCategoryBadges() {
+    const tfCount = ALL_QUESTIONS.filter((q) => q.type === "tf").length;
+    const scCount = ALL_QUESTIONS.filter((q) => q.type === "single").length;
+    const mcCount = ALL_QUESTIONS.filter((q) => q.type === "multi").length;
+    const answeredCount = Object.keys(state.records).length;
+    const unansweredCount = Math.max(0, ALL_QUESTIONS.length - answeredCount);
+
+    $("cnt-all").textContent = ALL_QUESTIONS.length;
+    $("cnt-tf").textContent = tfCount;
+    $("cnt-single").textContent = scCount;
+    $("cnt-multi").textContent = mcCount;
+    $("cnt-wrong").textContent = state.wrongBook.length;
+    $("cnt-star").textContent = state.stars.length;
+    $("cnt-unanswered").textContent = unansweredCount;
+
+    $("bankSummary").textContent = `共 ${ALL_QUESTIONS.length} 题（判断 ${tfCount} · 单选 ${scCount} · 多选 ${mcCount}）`;
+  }
+
+  function switchCategory(cat, resetPos = false) {
+    if (mockExam && !mockExam.finished) {
+      if (!confirm("当前正在模拟考试中，切换分类将退出本次模拟考，确定继续吗？")) return;
+      exitMockExam(false);
+    }
+    currentCat = cat;
+    state.lastCat = cat;
+    let list = getQuestionsByCategory(cat);
+    if (currentMode === "random") {
+      list = shuffle(list);
+    }
+    currentList = list;
+
+    const savedPos = resetPos ? 0 : (state.positions[cat] || 0);
+    currentIndex = Math.min(Math.max(0, savedPos), Math.max(0, currentList.length - 1));
+    multiDraft.clear();
+    saveState();
+
+    // Update active tab UI
+    document.querySelectorAll("#categoryTabs .tab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.cat === cat);
+    });
+
+    renderCurrentQuestion();
+  }
+
+  function switchMode(mode) {
+    if (mockExam && !mockExam.finished) {
+      showToast("模拟考试期间无法切换模式");
+      return;
+    }
+    currentMode = mode;
+    state.lastMode = mode;
+    saveState();
+
+    document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.mode === mode);
+    });
+
+    if (mode === "random") {
+      currentList = shuffle(getQuestionsByCategory(currentCat));
+      currentIndex = 0;
+    } else {
+      currentList = getQuestionsByCategory(currentCat);
+      currentIndex = Math.min(state.positions[currentCat] || 0, Math.max(0, currentList.length - 1));
+    }
+    multiDraft.clear();
+    renderCurrentQuestion();
+  }
+
+  function updateProgressBar() {
+    if (mockExam) {
+      const total = mockExam.questions.length;
+      const done = Object.keys(mockExam.answers).length;
+      $("progressText").textContent = `模拟考 第 ${currentIndex + 1} / ${total} 题（已答 ${done}）`;
+      $("accuracyText").textContent = mockExam.finished
+        ? `得分：${mockExam.score} / ${total}`
+        : `未交卷`;
+      $("progressFill").style.width = `${total ? (done / total) * 100 : 0}%`;
+      $("mockProgressInfo").textContent = `已答 ${done} / ${total}`;
+      return;
+    }
+
+    const total = currentList.length;
+    if (total === 0) {
+      $("progressText").textContent = "进度 0 / 0";
+      $("accuracyText").textContent = "正确率 --";
+      $("progressFill").style.width = "0%";
+      return;
+    }
+
+    let answeredInCat = 0;
+    let correctInCat = 0;
+    for (const q of currentList) {
+      const rec = state.records[q.id];
+      if (rec) {
+        answeredInCat++;
+        if (rec.isCorrect) correctInCat++;
+      }
+    }
+
+    const pct = Math.round((answeredInCat / total) * 100);
+    const acc = answeredInCat ? Math.round((correctInCat / answeredInCat) * 100) + "%" : "--";
+    $("progressText").textContent = `当前第 ${currentIndex + 1} / ${total} 题 · 已做 ${answeredInCat} 题 (${pct}%)`;
+    $("accuracyText").textContent = `正确率 ${acc}`;
+    $("progressFill").style.width = `${pct}%`;
+  }
+
+  function renderCurrentQuestion() {
+    clearTimeout(autoNextTimer);
+    updateCategoryBadges();
+    updateProgressBar();
+
+    const list = mockExam ? mockExam.questions : currentList;
+    if (!list.length) {
+      $("questionCard").classList.add("hidden");
+      $("emptyState").classList.remove("hidden");
+      if (currentCat === "wrong") {
+        $("emptyTitle").textContent = "错题本空空如也 🎉";
+        $("emptyDesc").textContent = "太棒了！目前没有待复习的错题。";
+      } else if (currentCat === "star") {
+        $("emptyTitle").textContent = "还没有收藏的题目";
+        $("emptyDesc").textContent = "刷题时点击右上角「☆ 收藏」，可把重点题加入这里。";
+      } else if (currentCat === "unanswered") {
+        $("emptyTitle").textContent = "全部题目都已刷完！🏆";
+        $("emptyDesc").textContent = "可以去错题本巩固，或来一场模拟考试检验成果！";
+      } else {
+        $("emptyTitle").textContent = "暂无题目";
+        $("emptyDesc").textContent = "请检查题库文件是否加载成功。";
+      }
+      return;
+    }
+
+    $("emptyState").classList.add("hidden");
+    $("questionCard").classList.remove("hidden");
+
+    const q = list[currentIndex];
+    if (!mockExam && currentMode !== "random") {
+      state.positions[currentCat] = currentIndex;
+      saveState();
+    }
+
+    // Header tags
+    const typeTag = $("qTypeTag");
+    typeTag.textContent = TYPE_LABELS[q.type] || q.type;
+    typeTag.className = `q-type-tag type-${q.type}`;
+    $("qNum").textContent = `第 ${currentIndex + 1} / ${list.length} 题`;
+    $("qOrigNum").textContent = `原题号 #${q.num}`;
+
+    // Star & Wrong remove buttons
+    const isStarred = state.stars.includes(q.id);
+    const starBtn = $("btnStar");
+    starBtn.textContent = isStarred ? "★ 已收藏" : "☆ 收藏";
+    starBtn.classList.toggle("starred", isStarred);
+
+    const removeWrongBtn = $("btnRemoveWrong");
+    removeWrongBtn.classList.toggle("hidden", !(!mockExam && state.wrongBook.includes(q.id)));
+
+    // Stem
+    $("qStem").textContent = q.question;
+
+    // Determine if answered / revealed
+    const record = mockExam ? mockExam.answers[q.id] : state.records[q.id];
+    const isRecite = !mockExam && currentMode === "recite";
+    const isPeeked = !mockExam && peekedIds.has(q.id);
+    const showResult = mockExam ? mockExam.finished : (Boolean(record) || isRecite || isPeeked);
+
+    // Render options
+    const optList = $("optionsList");
+    optList.innerHTML = "";
+    optList.className = q.type === "tf" ? "options-list tf-grid" : "options-list";
+
+    const optionEntries =
+      q.type === "tf"
+        ? [
+            ["√", "正确 (√)"],
+            ["×", "错误 (×)"],
+          ]
+        : Object.entries(q.options || {});
+
+    const correctSet = new Set(q.type === "multi" ? q.answer.split("") : [q.answer]);
+    const selectedSet = new Set(
+      record
+        ? (q.type === "multi" ? record.selected.split("") : [record.selected])
+        : Array.from(multiDraft)
+    );
+
+    optionEntries.forEach(([key, text]) => {
+      const btn = document.createElement("button");
+      btn.className = "option-btn";
+      btn.dataset.key = key;
+
+      if (q.type === "tf") {
+        btn.innerHTML = `<span>${text}</span>`;
+      } else {
+        btn.innerHTML = `<span class="opt-key">${key}</span><span>${escapeHtml(text)}</span>`;
+      }
+
+      if (showResult) {
+        btn.disabled = true;
+        const isCorrectKey = correctSet.has(key);
+        const isSelectedKey = selectedSet.has(key);
+        if (isCorrectKey && isSelectedKey) {
+          btn.classList.add("correct");
+        } else if (isCorrectKey && !isSelectedKey) {
+          btn.classList.add(record ? "missed" : "correct");
+        } else if (!isCorrectKey && isSelectedKey) {
+          btn.classList.add("wrong");
+        }
+      } else {
+        if (selectedSet.has(key)) {
+          btn.classList.add("selected");
+        }
+        btn.addEventListener("click", () => handleOptionClick(q, key));
+      }
+
+      optList.appendChild(btn);
+    });
+
+    // Multi submit row
+    const multiRow = $("multiSubmitRow");
+    const needMultiSubmit = q.type === "multi" && !showResult;
+    multiRow.classList.toggle("hidden", !needMultiSubmit);
+    if (needMultiSubmit) {
+      $("btnConfirmMulti").disabled = multiDraft.size === 0;
+    }
+
+    // Feedback & Explanation
+    const fbBox = $("feedbackBox");
+    if (showResult) {
+      fbBox.classList.remove("hidden");
+      const statusEl = $("feedbackStatus");
+      if (isRecite && !record) {
+        statusEl.textContent = "📖 背题模式";
+        statusEl.className = "feedback-status is-recite";
+      } else if (isPeeked && !record) {
+        statusEl.textContent = "👁 已查看解析";
+        statusEl.className = "feedback-status is-recite";
+      } else if (record) {
+        if (record.isCorrect) {
+          statusEl.textContent = "✅ 回答正确";
+          statusEl.className = "feedback-status is-correct";
+        } else {
+          statusEl.textContent = `❌ 回答错误（你的选择：${record.selected || "未作答"}）`;
+          statusEl.className = "feedback-status is-wrong";
+        }
+      } else {
+        statusEl.textContent = "⚪ 未作答";
+        statusEl.className = "feedback-status is-wrong";
+      }
+      $("feedbackAnswer").textContent = `正确答案：${q.answer}`;
+      $("explanationText").textContent = q.explanation || "暂无解析";
+
+      // User note
+      $("userNoteInput").value = state.notes[q.id] || "";
+      $("noteSavedTip").textContent = "";
+    } else {
+      fbBox.classList.add("hidden");
+    }
+
+    // Footer buttons
+    $("btnPrev").disabled = currentIndex === 0;
+    $("btnNext").disabled = currentIndex >= list.length - 1;
+    $("btnPeek").classList.toggle("hidden", showResult || Boolean(mockExam));
+    $("btnRedo").classList.toggle("hidden", !record || Boolean(mockExam));
+  }
+
+  function handleOptionClick(q, key) {
+    if (mockExam && !mockExam.finished) {
+      if (q.type === "multi") {
+        if (multiDraft.has(key)) multiDraft.delete(key);
+        else multiDraft.add(key);
+        renderCurrentQuestion();
+      } else {
+        submitAnswer(q, key);
+      }
+      return;
+    }
+
+    if (q.type === "multi") {
+      if (multiDraft.has(key)) multiDraft.delete(key);
+      else multiDraft.add(key);
+      renderCurrentQuestion();
+    } else {
+      submitAnswer(q, key);
+    }
+  }
+
+  function submitAnswer(q, selected) {
+    const normalized =
+      q.type === "multi"
+        ? selected.split("").sort().join("")
+        : selected;
+    const isCorrect = normalized === q.answer;
+
+    if (mockExam && !mockExam.finished) {
+      mockExam.answers[q.id] = { selected: normalized, isCorrect };
+      multiDraft.clear();
+      updateProgressBar();
+      // Auto advance in mock exam
+      if (currentIndex < mockExam.questions.length - 1) {
+        currentIndex++;
+        renderCurrentQuestion();
+      } else {
+        renderCurrentQuestion();
+        showToast("已是最后一题，可以点击「交卷评分」啦");
+      }
+      return;
+    }
+
+    const prev = state.records[q.id];
+    const wrongCount = (prev ? prev.wrongCount || 0 : 0) + (isCorrect ? 0 : 1);
+    state.records[q.id] = {
+      selected: normalized,
+      isCorrect,
+      wrongCount,
+      updatedAt: Date.now(),
+    };
+
+    if (!isCorrect) {
+      if (!state.wrongBook.includes(q.id)) {
+        state.wrongBook.unshift(q.id);
+      }
+    } else if (state.settings.autoRemoveWrong && currentCat === "wrong") {
+      state.wrongBook = state.wrongBook.filter((id) => id !== q.id);
+      showToast("答对已自动移出错题本");
+    }
+
+    multiDraft.clear();
+    saveState();
+    renderCurrentQuestion();
+
+    if (isCorrect && state.settings.autoNext && currentIndex < currentList.length - 1) {
+      autoNextTimer = setTimeout(() => {
+        goNext();
+      }, 600);
+    }
+  }
+
+  function goPrev() {
+    if (currentIndex > 0) {
+      currentIndex--;
+      multiDraft.clear();
+      renderCurrentQuestion();
+    }
+  }
+
+  function goNext() {
+    const list = mockExam ? mockExam.questions : currentList;
+    if (currentIndex < list.length - 1) {
+      currentIndex++;
+      multiDraft.clear();
+      renderCurrentQuestion();
+    }
+  }
+
+  // Answer Sheet Modal
+  function openSheetModal() {
+    const list = mockExam ? mockExam.questions : currentList;
+    $("sheetSub").textContent = `共 ${list.length} 题`;
+    const grid = $("sheetGrid");
+    grid.innerHTML = "";
+
+    const frag = document.createDocumentFragment();
+    list.forEach((q, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "sheet-item";
+      btn.textContent = idx + 1;
+      if (idx === currentIndex) {
+        btn.classList.add("is-current");
+      } else if (mockExam) {
+        const ans = mockExam.answers[q.id];
+        if (ans) {
+          if (mockExam.finished) {
+            btn.classList.add(ans.isCorrect ? "is-correct" : "is-wrong");
+          } else {
+            btn.classList.add("is-answered");
+          }
+        }
+      } else {
+        const rec = state.records[q.id];
+        if (rec) {
+          btn.classList.add(rec.isCorrect ? "is-correct" : "is-wrong");
+        }
+      }
+      btn.addEventListener("click", () => {
+        currentIndex = idx;
+        multiDraft.clear();
+        closeModal("sheetModal");
+        renderCurrentQuestion();
+      });
+      frag.appendChild(btn);
+    });
+    grid.appendChild(frag);
+    openModal("sheetModal");
+
+    // Scroll active item into view
+    const activeEl = grid.querySelector(".is-current");
+    if (activeEl) activeEl.scrollIntoView({ block: "center" });
+  }
+
+  // Search Modal
+  function renderSearchResults(query) {
+    const kw = query.trim().toLowerCase();
+    const box = $("searchResults");
+    if (!kw) {
+      $("searchCount").textContent = "输入关键词开始搜索";
+      box.innerHTML = "";
+      return;
+    }
+
+    const matches = ALL_QUESTIONS.filter((q) => {
+      const inStem = q.question.toLowerCase().includes(kw);
+      const inExp = (q.explanation || "").toLowerCase().includes(kw);
+      const inOpts = q.options
+        ? Object.values(q.options).some((v) => v.toLowerCase().includes(kw))
+        : false;
+      return inStem || inExp || inOpts;
+    });
+
+    $("searchCount").textContent = `找到 ${matches.length} 道相关题目${matches.length > 80 ? "（显示前 80 条）" : ""}`;
+    box.innerHTML = "";
+
+    const frag = document.createDocumentFragment();
+    matches.slice(0, 80).forEach((q) => {
+      const div = document.createElement("div");
+      div.className = "search-result-item";
+      div.innerHTML = `
+        <div class="search-result-meta">${TYPE_LABELS[q.type]} #${q.num} · 答案：${escapeHtml(q.answer)}</div>
+        <div class="search-result-stem">${highlightText(q.question, kw)}</div>
+      `;
+      div.addEventListener("click", () => {
+        closeModal("searchModal");
+        if (mockExam && !mockExam.finished) {
+          showToast("模拟考期间无法跳转题库");
+          return;
+        }
+        if (mockExam) exitMockExam(false);
+        currentCat = "all";
+        currentMode = currentMode === "random" ? "practice" : currentMode;
+        currentList = ALL_QUESTIONS.slice();
+        currentIndex = currentList.findIndex((item) => item.id === q.id);
+        document.querySelectorAll("#categoryTabs .tab-btn").forEach((b) =>
+          b.classList.toggle("active", b.dataset.cat === "all")
+        );
+        document.querySelectorAll("#modeSwitch .seg-btn").forEach((b) =>
+          b.classList.toggle("active", b.dataset.mode === currentMode)
+        );
+        renderCurrentQuestion();
+      });
+      frag.appendChild(div);
+    });
+    box.appendChild(frag);
+  }
+
+  // Stats Modal
+  function openStatsModal() {
+    const total = ALL_QUESTIONS.length;
+    const recs = Object.values(state.records);
+    const done = recs.length;
+    const correct = recs.filter((r) => r.isCorrect).length;
+    const acc = done ? Math.round((correct / done) * 100) + "%" : "--";
+
+    const byType = (t) => {
+      const qs = ALL_QUESTIONS.filter((q) => q.type === t);
+      const d = qs.filter((q) => state.records[q.id]).length;
+      const c = qs.filter((q) => state.records[q.id]?.isCorrect).length;
+      return { total: qs.length, done: d, acc: d ? Math.round((c / d) * 100) + "%" : "--" };
+    };
+    const tf = byType("tf");
+    const sc = byType("single");
+    const mc = byType("multi");
+
+    $("statsGrid").innerHTML = `
+      <div class="stat-card">
+        <div class="stat-label">总刷题进度</div>
+        <div class="stat-value">${done} / ${total}</div>
+        <div class="stat-sub">完成度 ${total ? Math.round((done / total) * 100) : 0}%</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">综合正确率</div>
+        <div class="stat-value">${acc}</div>
+        <div class="stat-sub">错题本 ${state.wrongBook.length} 题 · 收藏 ${state.stars.length} 题</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">判断题</div>
+        <div class="stat-value">${tf.done} / ${tf.total}</div>
+        <div class="stat-sub">正确率 ${tf.acc}</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">单选题 / 多选题</div>
+        <div class="stat-value">${sc.done} / ${mc.done}</div>
+        <div class="stat-sub">单选 ${sc.acc} · 多选 ${mc.acc}</div>
+      </div>
+    `;
+
+    $("optAutoNext").checked = Boolean(state.settings.autoNext);
+    $("optAutoRemoveWrong").checked = Boolean(state.settings.autoRemoveWrong);
+    openModal("statsModal");
+  }
+
+  // Mock Exam
+  function openMockConfigModal() {
+    if (mockExam && !mockExam.finished) {
+      showToast("模拟考试正在进行中");
+      return;
+    }
+    $("mockModalTitle").textContent = "⏱️ 模拟考试设置";
+    const historyHtml = state.examHistory.length
+      ? `<div class="settings-section"><h4>最近模拟考记录</h4>${state.examHistory
+          .slice(0, 5)
+          .map(
+            (h) =>
+              `<div class="mock-form-row"><span>${new Date(h.date).toLocaleString()}</span><strong>${h.score} / ${h.total} 分（${h.pct}%）</strong></div>`
+          )
+          .join("")}</div>`
+      : "";
+
+    $("mockModalBody").innerHTML = `
+      <p class="muted-text">系统将从题库中随机抽取题目组成试卷，交卷后自动评分并可逐题查看解析，错题会自动加入错题本。</p>
+      <div class="mock-form-row"><span>判断题数量</span><input type="number" id="mockTfCnt" value="40" min="0" max="200" /></div>
+      <div class="mock-form-row"><span>单选题数量</span><input type="number" id="mockScCnt" value="40" min="0" max="200" /></div>
+      <div class="mock-form-row"><span>多选题数量</span><input type="number" id="mockMcCnt" value="20" min="0" max="200" /></div>
+      <div class="mock-form-row"><span>考试时长（分钟）</span><input type="number" id="mockMins" value="60" min="5" max="180" /></div>
+      <div style="margin-top:16px; display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn btn-secondary" data-close="mockModal">取消</button>
+        <button class="btn btn-primary" id="btnStartMock">开始模拟考</button>
+      </div>
+      ${historyHtml}
+    `;
+    $("btnStartMock").addEventListener("click", startMockExam);
+    openModal("mockModal");
+  }
+
+  function startMockExam() {
+    const tfCnt = Math.max(0, parseInt($("mockTfCnt").value, 10) || 0);
+    const scCnt = Math.max(0, parseInt($("mockScCnt").value, 10) || 0);
+    const mcCnt = Math.max(0, parseInt($("mockMcCnt").value, 10) || 0);
+    const mins = Math.max(5, parseInt($("mockMins").value, 10) || 60);
+
+    const qs = [
+      ...shuffle(ALL_QUESTIONS.filter((q) => q.type === "tf")).slice(0, tfCnt),
+      ...shuffle(ALL_QUESTIONS.filter((q) => q.type === "single")).slice(0, scCnt),
+      ...shuffle(ALL_QUESTIONS.filter((q) => q.type === "multi")).slice(0, mcCnt),
+    ];
+
+    if (!qs.length) {
+      showToast("请至少选择 1 道题");
+      return;
+    }
+
+    closeModal("mockModal");
+    mockExam = {
+      questions: qs,
+      answers: {},
+      startTime: Date.now(),
+      durationSec: mins * 60,
+      finished: false,
+      score: 0,
+      timerId: null,
+    };
+
+    $("mockBanner").classList.remove("hidden");
+    $("examTimer").classList.remove("hidden");
+    $("btnSubmitMock").classList.remove("hidden");
+    currentIndex = 0;
+    multiDraft.clear();
+
+    const tick = () => {
+      if (!mockExam || mockExam.finished) return;
+      const elapsed = Math.floor((Date.now() - mockExam.startTime) / 1000);
+      const remain = Math.max(0, mockExam.durationSec - elapsed);
+      const m = String(Math.floor(remain / 60)).padStart(2, "0");
+      const s = String(remain % 60).padStart(2, "0");
+      $("examTimer").textContent = `⏱ ${m}:${s}`;
+      if (remain <= 0) {
+        submitMockExam(true);
+      }
+    };
+    tick();
+    mockExam.timerId = setInterval(tick, 1000);
+    renderCurrentQuestion();
+    showToast(`模拟考开始，共 ${qs.length} 题！`);
+  }
+
+  function submitMockExam(force = false) {
+    if (!mockExam || mockExam.finished) return;
+    const total = mockExam.questions.length;
+    const answered = Object.keys(mockExam.answers).length;
+    if (!force && answered < total) {
+      if (!confirm(`还有 ${total - answered} 题未作答，确定现在交卷吗？`)) return;
+    }
+
+    clearInterval(mockExam.timerId);
+    mockExam.finished = true;
+
+    let correct = 0;
+    mockExam.questions.forEach((q) => {
+      const ans = mockExam.answers[q.id];
+      if (ans && ans.isCorrect) {
+        correct++;
+      } else {
+        if (!state.wrongBook.includes(q.id)) {
+          state.wrongBook.unshift(q.id);
+        }
+      }
+    });
+
+    mockExam.score = correct;
+    const pct = Math.round((correct / total) * 100);
+    state.examHistory.unshift({ date: Date.now(), score: correct, total, pct });
+    if (state.examHistory.length > 20) state.examHistory.pop();
+    saveState();
+
+    $("btnSubmitMock").classList.add("hidden");
+    $("examTimer").textContent = `✅ 已交卷 (${pct}%)`;
+    renderCurrentQuestion();
+
+    $("mockModalTitle").textContent = "🎉 模拟考试成绩报告";
+    $("mockModalBody").innerHTML = `
+      <div class="mock-score-hero">
+        <div class="mock-score-num">${pct} 分</div>
+        <div>答对 ${correct} / ${total} 题（未答 ${total - answered} 题）</div>
+      </div>
+      <p class="muted-text">本次做错或未答的题目已自动加入「错题本」。点击下方按钮可留在试卷中逐题查看解析。</p>
+      <div style="margin-top:16px; display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn btn-secondary" id="btnMockExitAfter">退出模拟考</button>
+        <button class="btn btn-primary" data-close="mockModal">查看逐题解析</button>
+      </div>
+    `;
+    $("btnMockExitAfter").addEventListener("click", () => {
+      closeModal("mockModal");
+      exitMockExam(false);
+    });
+    openModal("mockModal");
+  }
+
+  function exitMockExam(askConfirm = true) {
+    if (askConfirm && mockExam && !mockExam.finished) {
+      if (!confirm("确定要退出当前模拟考试吗？当前答卷不会被保存。")) return;
+    }
+    if (mockExam) {
+      clearInterval(mockExam.timerId);
+      mockExam = null;
+    }
+    $("mockBanner").classList.add("hidden");
+    $("examTimer").classList.add("hidden");
+    switchCategory(currentCat, false);
+  }
+
+  // Modal helpers
+  function openModal(id) {
+    $(id).classList.remove("hidden");
+  }
+  function closeModal(id) {
+    $(id).classList.add("hidden");
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function highlightText(text, kw) {
+    const safe = escapeHtml(text);
+    const escapedKw = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return safe.replace(new RegExp(`(${escapedKw})`, "gi"), "<mark>$1</mark>");
+  }
+
+  // Event Bindings
+  function bindEvents() {
+    // Category tabs
+    $("categoryTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".tab-btn");
+      if (btn) switchCategory(btn.dataset.cat);
+    });
+
+    // Mode switch
+    $("modeSwitch").addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg-btn");
+      if (btn) switchMode(btn.dataset.mode);
+    });
+
+    // Navigation
+    $("btnPrev").addEventListener("click", goPrev);
+    $("btnNext").addEventListener("click", goNext);
+    $("btnBackAll").addEventListener("click", () => switchCategory("all"));
+
+    // Multi-choice confirm
+    $("btnConfirmMulti").addEventListener("click", () => {
+      const list = mockExam ? mockExam.questions : currentList;
+      const q = list[currentIndex];
+      if (!q || multiDraft.size === 0) return;
+      submitAnswer(q, Array.from(multiDraft).sort().join(""));
+    });
+
+    // Peek & Redo
+    $("btnPeek").addEventListener("click", () => {
+      const q = currentList[currentIndex];
+      if (!q) return;
+      peekedIds.add(q.id);
+      renderCurrentQuestion();
+    });
+
+    $("btnRedo").addEventListener("click", () => {
+      const q = currentList[currentIndex];
+      if (!q) return;
+      delete state.records[q.id];
+      peekedIds.delete(q.id);
+      multiDraft.clear();
+      saveState();
+      renderCurrentQuestion();
+    });
+
+    // Star & Remove wrong
+    $("btnStar").addEventListener("click", () => {
+      const list = mockExam ? mockExam.questions : currentList;
+      const q = list[currentIndex];
+      if (!q) return;
+      const idx = state.stars.indexOf(q.id);
+      if (idx >= 0) {
+        state.stars.splice(idx, 1);
+        showToast("已取消收藏");
+      } else {
+        state.stars.unshift(q.id);
+        showToast("已加入收藏夹 ★");
+      }
+      saveState();
+      renderCurrentQuestion();
+    });
+
+    $("btnRemoveWrong").addEventListener("click", () => {
+      const q = currentList[currentIndex];
+      if (!q) return;
+      state.wrongBook = state.wrongBook.filter((id) => id !== q.id);
+      saveState();
+      showToast("已从错题本移除");
+      if (currentCat === "wrong") {
+        currentList = getQuestionsByCategory("wrong");
+        currentIndex = Math.min(currentIndex, Math.max(0, currentList.length - 1));
+      }
+      renderCurrentQuestion();
+    });
+
+    // User note auto-save
+    let noteTimer = null;
+    $("userNoteInput").addEventListener("input", (e) => {
+      const list = mockExam ? mockExam.questions : currentList;
+      const q = list[currentIndex];
+      if (!q) return;
+      const val = e.target.value;
+      clearTimeout(noteTimer);
+      noteTimer = setTimeout(() => {
+        if (val.trim()) state.notes[q.id] = val;
+        else delete state.notes[q.id];
+        saveState();
+        $("noteSavedTip").textContent = "已自动保存 ✓";
+      }, 300);
+    });
+
+    // Topbar & Modals
+    $("btnSync").addEventListener("click", () => {
+      refreshSyncModalUI();
+      openModal("syncModal");
+    });
+    $("syncProviderTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".sync-tab");
+      if (btn) setSyncProviderTab(btn.dataset.provider);
+    });
+
+    $("btnConnectGist").addEventListener("click", async () => {
+      const token = $("inputGistToken").value.trim();
+      const manualId = $("inputGistId").value.trim();
+      if (!token) {
+        showToast("请先粘贴 GitHub Token");
+        return;
+      }
+      const btn = $("btnConnectGist");
+      btn.disabled = true;
+      btn.textContent = "正在连接...";
+      try {
+        const gistId = await findOrCreateGist(token, manualId);
+        syncConfig = {
+          provider: "gist",
+          token,
+          gistId,
+          cfCode: "",
+          lastSyncedAt: 0,
+        };
+        saveSyncConfig();
+        $("inputGistId").value = gistId;
+        await runSync("smart", false);
+      } catch (err) {
+        showToast(err.message || "连接失败，请检查 Token 权限");
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "连接并开启自动同步";
+      }
+    });
+
+    $("btnConnectCf").addEventListener("click", async () => {
+      const code = $("inputCfCode").value.trim();
+      if (code.length < 6) {
+        showToast("口令请至少输入 6 位字符");
+        return;
+      }
+      syncConfig = {
+        provider: "cf",
+        token: "",
+        gistId: "",
+        cfCode: code,
+        lastSyncedAt: 0,
+      };
+      saveSyncConfig();
+      await runSync("smart", false);
+    });
+
+    $("btnSyncNow").addEventListener("click", () => runSync("smart", false));
+    $("btnPullCloud").addEventListener("click", () => {
+      if (!confirm("确定用云端进度覆盖当前设备的本地进度吗？")) return;
+      runSync("pull", false);
+    });
+    $("btnPushCloud").addEventListener("click", () => {
+      if (!confirm("确定用当前设备的本地进度覆盖云端记录吗？")) return;
+      runSync("push", false);
+    });
+    $("btnCopySyncLink").addEventListener("click", async () => {
+      if (location.protocol === "file:") {
+        showToast("本地双击打开无法生成手机链接，请先部署到在线网址后复制");
+        return;
+      }
+      const payload =
+        syncConfig.provider === "gist"
+          ? { provider: "gist", token: syncConfig.token, gistId: syncConfig.gistId }
+          : { provider: "cf", cfCode: syncConfig.cfCode };
+      const url = `${location.origin}${location.pathname}#sync=${encodeURIComponent(encodeSyncPayload(payload))}`;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast("已复制！发到微信“文件传输助手”点开即可同步");
+      } catch {
+        prompt("请手动复制下方同步链接（勿发给陌生人）：", url);
+      }
+    });
+    $("btnDisconnectSync").addEventListener("click", () => {
+      if (!confirm("确定退出云端同步吗？本地已保存的刷题进度不会丢失。")) return;
+      syncConfig = { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0 };
+      saveSyncConfig();
+      syncStatus = "idle";
+      updateSyncIndicator();
+      refreshSyncModalUI();
+      showToast("已关闭云端同步");
+    });
+
+    $("btnSheet").addEventListener("click", openSheetModal);
+    $("btnStats").addEventListener("click", openStatsModal);
+    $("btnMock").addEventListener("click", openMockConfigModal);
+    $("btnNotes").addEventListener("click", () => openModal("notesModal"));
+    $("btnSearch").addEventListener("click", () => {
+      openModal("searchModal");
+      setTimeout(() => $("searchInput").focus(), 50);
+    });
+    $("searchInput").addEventListener("input", (e) => renderSearchResults(e.target.value));
+
+    $("btnTheme").addEventListener("click", () => {
+      state.settings.theme = state.settings.theme === "dark" ? "light" : "dark";
+      saveState();
+      applyTheme();
+    });
+
+    $("btnSubmitMock").addEventListener("click", () => submitMockExam(false));
+    $("btnExitMock").addEventListener("click", () => exitMockExam(true));
+
+    // Close modals via close btn or backdrop
+    document.addEventListener("click", (e) => {
+      const closeBtn = e.target.closest("[data-close]");
+      if (closeBtn) closeModal(closeBtn.dataset.close);
+      if (e.target.classList.contains("modal-backdrop")) {
+        e.target.classList.add("hidden");
+      }
+    });
+
+    // Settings toggles
+    $("optAutoNext").addEventListener("change", (e) => {
+      state.settings.autoNext = e.target.checked;
+      saveState();
+    });
+    $("optAutoRemoveWrong").addEventListener("change", (e) => {
+      state.settings.autoRemoveWrong = e.target.checked;
+      saveState();
+    });
+
+    // Export / Import JSON
+    $("btnExport").addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `实验动物学刷题进度_${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast("进度已导出为 JSON 文件");
+    });
+
+    $("inputImport").addEventListener("change", (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const imported = JSON.parse(reader.result);
+          if (!imported || typeof imported !== "object" || !imported.records) {
+            throw new Error("无效的进度文件");
+          }
+          state = {
+            ...createDefaultState(),
+            ...imported,
+            settings: { ...createDefaultState().settings, ...(imported.settings || {}) },
+          };
+          saveState();
+          applyTheme();
+          closeModal("statsModal");
+          switchCategory(state.lastCat || "all");
+          showToast("进度导入成功！");
+        } catch (err) {
+          alert("导入失败：文件格式不正确。");
+        }
+      };
+      reader.readAsText(file, "UTF-8");
+      e.target.value = "";
+    });
+
+    // Reset buttons
+    $("btnResetCurrent").addEventListener("click", () => {
+      if (!confirm("确定清空当前分类下所有题目的作答记录吗？")) return;
+      const qs = getQuestionsByCategory(currentCat);
+      qs.forEach((q) => delete state.records[q.id]);
+      state.positions[currentCat] = 0;
+      saveState({ forcePush: true });
+      closeModal("statsModal");
+      switchCategory(currentCat, true);
+      showToast("已重置当前分类作答记录");
+    });
+
+    $("btnResetAll").addEventListener("click", () => {
+      if (!confirm("确定清空全部刷题进度、错题本、收藏夹和笔记吗？此操作不可恢复！")) return;
+      state = createDefaultState();
+      saveState({ forcePush: true });
+      applyTheme();
+      closeModal("statsModal");
+      switchCategory("all", true);
+      showToast("已清空全部进度");
+    });
+
+    // Keyboard shortcuts
+    document.addEventListener("keydown", (e) => {
+      if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openModal("searchModal");
+        setTimeout(() => $("searchInput").focus(), 50);
+        return;
+      }
+      // Ignore if any modal open
+      if (document.querySelector(".modal-backdrop:not(.hidden)")) {
+        if (e.key === "Escape") {
+          document.querySelectorAll(".modal-backdrop").forEach((m) => m.classList.add("hidden"));
+        }
+        return;
+      }
+
+      const list = mockExam ? mockExam.questions : currentList;
+      const q = list[currentIndex];
+      if (!q) return;
+
+      if (e.key === "ArrowLeft") {
+        goPrev();
+      } else if (e.key === "ArrowRight") {
+        goNext();
+      } else if (e.key.toLowerCase() === "s") {
+        $("btnStar").click();
+      } else if (e.key === "Enter") {
+        if (q.type === "multi" && !$("multiSubmitRow").classList.contains("hidden") && multiDraft.size > 0) {
+          $("btnConfirmMulti").click();
+        } else {
+          goNext();
+        }
+      } else {
+        const record = mockExam ? mockExam.answers[q.id] : state.records[q.id];
+        if (record || (!mockExam && currentMode === "recite")) return;
+        const k = e.key.toUpperCase();
+        if (q.type === "tf") {
+          if (k === "1" || k === "T" || k === "Y") handleOptionClick(q, "√");
+          if (k === "2" || k === "F" || k === "N") handleOptionClick(q, "×");
+        } else {
+          const mapNum = { "1": "A", "2": "B", "3": "C", "4": "D", "5": "E" };
+          const optKey = mapNum[k] || k;
+          if (q.options && q.options[optKey]) {
+            handleOptionClick(q, optKey);
+          }
+        }
+      }
+    });
+  }
+
+  // Auto sync when tab regains focus
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && isSyncConfigured()) {
+      runSync("smart", true);
+    }
+  });
+
+  // Init
+  const importedFromLink = tryImportSyncFromHash();
+  applyTheme();
+  bindEvents();
+  updateSyncIndicator();
+  document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.mode === currentMode);
+  });
+  switchCategory(currentCat, false);
+  if (isSyncConfigured()) {
+    runSync("smart", !importedFromLink);
+  }
+})();

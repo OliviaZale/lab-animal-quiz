@@ -1,0 +1,9 @@
+{
+  "name": "实验动物学题库 · 智能刷题系统",
+  "short_name": "实验动物刷题",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f4f6fb",
+  "theme_color": "#2563eb",
+  "description": "实验动物学 1,796 题完整刷题系统，支持逐题解析、错题本、模拟考与云端进度同步"
+}

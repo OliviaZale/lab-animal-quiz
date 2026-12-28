@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#2563eb" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="实验动物刷题" />
+  <title>实验动物学题库 · 智能刷题系统</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧬</text></svg>" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">🧬</span>
+          <div>
+            <h1 class="brand-title">实验动物学题库</h1>
+            <p class="brand-subtitle" id="bankSummary">正在加载题库...</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btnSync" title="云端自动同步设置"><span class="sync-dot" id="syncDot"></span>☁️ <span class="btn-label" id="syncBtnLabel">云同步</span></button>
+        <button class="icon-btn" id="btnSearch" title="搜索题目 (Ctrl+K)">🔍 <span class="btn-label">搜题</span></button>
+        <button class="icon-btn" id="btnNotes" title="考前速记口诀">📝 <span class="btn-label">口诀</span></button>
+        <button class="icon-btn" id="btnMock" title="模拟考试">⏱️ <span class="btn-label">模拟考</span></button>
+        <button class="icon-btn" id="btnStats" title="学习统计与进度管理">📊 <span class="btn-label">进度</span></button>
+        <button class="icon-btn" id="btnTheme" title="切换深浅色主题">🌙</button>
+      </div>
+    </header>
+
+    <!-- Dashboard / Mode Bar -->
+    <section class="control-bar">
+      <div class="tabs-scroll" id="categoryTabs" role="tablist">
+        <button class="tab-btn active" data-cat="all">全部 <span class="badge" id="cnt-all">0</span></button>
+        <button class="tab-btn" data-cat="tf">判断题 <span class="badge" id="cnt-tf">0</span></button>
+        <button class="tab-btn" data-cat="single">单选题 <span class="badge" id="cnt-single">0</span></button>
+        <button class="tab-btn" data-cat="multi">多选题 <span class="badge" id="cnt-multi">0</span></button>
+        <button class="tab-btn tab-wrong" data-cat="wrong">错题本 <span class="badge" id="cnt-wrong">0</span></button>
+        <button class="tab-btn tab-star" data-cat="star">收藏夹 <span class="badge" id="cnt-star">0</span></button>
+        <button class="tab-btn" data-cat="unanswered">未做 <span class="badge" id="cnt-unanswered">0</span></button>
+      </div>
+
+      <div class="mode-controls">
+        <div class="segmented" id="modeSwitch">
+          <button class="seg-btn active" data-mode="practice">刷题</button>
+          <button class="seg-btn" data-mode="recite">背题</button>
+          <button class="seg-btn" data-mode="random">随机</button>
+        </div>
+        <button class="pill-btn" id="btnSheet" title="打开答题卡">📋 答题卡</button>
+      </div>
+    </section>
+
+    <!-- Progress Strip -->
+    <div class="progress-strip">
+      <div class="progress-meta">
+        <span id="progressText">进度 0 / 0</span>
+        <span id="accuracyText">正确率 --</span>
+        <span id="examTimer" class="exam-timer hidden">⏱ 60:00</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill" style="width: 0%"></div>
+      </div>
+    </div>
+
+    <!-- Main Workspace -->
+    <main class="main-container">
+      <!-- Mock Exam Banner (only visible during mock exam) -->
+      <div id="mockBanner" class="mock-banner hidden">
+        <div class="mock-banner-info">
+          <strong>模拟考试进行中</strong>
+          <span id="mockProgressInfo">已答 0 / 100</span>
+        </div>
+        <div class="mock-banner-actions">
+          <button class="btn btn-primary btn-sm" id="btnSubmitMock">交卷评分</button>
+          <button class="btn btn-ghost btn-sm" id="btnExitMock">退出</button>
+        </div>
+      </div>
+
+      <!-- Empty State -->
+      <div id="emptyState" class="card empty-state hidden">
+        <div class="empty-icon">🎉</div>
+        <h2 id="emptyTitle">当前分类暂无题目</h2>
+        <p id="emptyDesc">切换到其他题型或继续顺序刷题吧！</p>
+        <button class="btn btn-primary" id="btnBackAll">返回全部题库</button>
+      </div>
+
+      <!-- Question Card -->
+      <article id="questionCard" class="card question-card">
+        <div class="q-header">
+          <div class="q-tags">
+            <span class="q-type-tag" id="qTypeTag">判断题</span>
+            <span class="q-num" id="qNum">第 1 题</span>
+            <span class="q-orig-num" id="qOrigNum">原题号 #1</span>
+          </div>
+          <div class="q-header-actions">
+            <button class="star-btn" id="btnStar" title="收藏题目 (S)">☆ 收藏</button>
+            <button class="text-btn hidden" id="btnRemoveWrong" title="从错题本移除">✓ 移出错题</button>
+          </div>
+        </div>
+
+        <div class="q-stem" id="qStem">题目加载中...</div>
+
+        <!-- Options Container -->
+        <div class="options-list" id="optionsList"></div>
+
+        <!-- Multi-choice Submit Row -->
+        <div class="multi-submit-row hidden" id="multiSubmitRow">
+          <button class="btn btn-primary" id="btnConfirmMulti">确认提交 (Enter)</button>
+          <span class="hint-text">多选题：选择所有正确项后提交</span>
+        </div>
+
+        <!-- Feedback & Explanation Box -->
+        <div class="feedback-box hidden" id="feedbackBox">
+          <div class="feedback-header" id="feedbackHeader">
+            <span class="feedback-status" id="feedbackStatus">回答正确</span>
+            <span class="feedback-answer" id="feedbackAnswer">正确答案：√</span>
+          </div>
+          <div class="explanation-block">
+            <div class="explanation-title">💡 题目解析</div>
+            <p class="explanation-text" id="explanationText"></p>
+          </div>
+          <div class="user-note-block">
+            <div class="user-note-header">
+              <span>📌 我的笔记</span>
+              <span class="note-saved-tip" id="noteSavedTip"></span>
+            </div>
+            <textarea id="userNoteInput" rows="2" placeholder="记下易错点或记忆口诀，自动保存在本地..."></textarea>
+          </div>
+        </div>
+
+        <!-- Action Row inside card for desktop convenience -->
+        <div class="card-footer">
+          <button class="btn btn-secondary" id="btnPrev">← 上一题</button>
+          <div class="card-footer-center">
+            <button class="btn btn-ghost btn-sm" id="btnPeek" title="直接查看答案和解析">👁 查看解析</button>
+            <button class="btn btn-ghost btn-sm hidden" id="btnRedo" title="重做本题">↻ 重做本题</button>
+          </div>
+          <button class="btn btn-primary" id="btnNext">下一题 →</button>
+        </div>
+      </article>
+
+      <!-- Keyboard Shortcut Hint (Desktop only) -->
+      <div class="shortcut-bar">
+        <span>快捷键：</span>
+        <kbd>←</kbd><kbd>→</kbd> 切题 ·
+        <kbd>A</kbd>-<kbd>E</kbd> / <kbd>1</kbd>-<kbd>5</kbd> 选答案 ·
+        <kbd>Enter</kbd> 提交/下一题 ·
+        <kbd>S</kbd> 收藏
+      </div>
+    </main>
+  </div>
+
+  <!-- Answer Sheet Modal -->
+  <div class="modal-backdrop hidden" id="sheetModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>📋 答题卡 <span class="modal-sub" id="sheetSub"></span></h3>
+        <button class="close-btn" data-close="sheetModal">✕</button>
+      </div>
+      <div class="sheet-legend">
+        <span><i class="dot dot-unanswered"></i>未做</span>
+        <span><i class="dot dot-correct"></i>做对</span>
+        <span><i class="dot dot-wrong"></i>做错</span>
+        <span><i class="dot dot-current"></i>当前</span>
+      </div>
+      <div class="modal-body sheet-grid" id="sheetGrid"></div>
+    </div>
+  </div>
+
+  <!-- Search Modal -->
+  <div class="modal-backdrop hidden" id="searchModal">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <h3>🔍 搜索题库</h3>
+        <button class="close-btn" data-close="searchModal">✕</button>
+      </div>
+      <div class="search-bar-wrap">
+        <input type="text" id="searchInput" placeholder="输入关键词搜索题干、选项或解析（如：裸鼠、3R、鼠痘、妊娠期）..." />
+        <span class="search-count" id="searchCount">输入关键词开始搜索</span>
+      </div>
+      <div class="modal-body search-results" id="searchResults"></div>
+    </div>
+  </div>
+
+  <!-- Stats & Progress Backup Modal -->
+  <div class="modal-backdrop hidden" id="statsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>📊 学习统计与进度管理</h3>
+        <button class="close-btn" data-close="statsModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="stats-grid" id="statsGrid"></div>
+
+        <div class="settings-section">
+          <h4>刷题设置</h4>
+          <label class="toggle-row">
+            <span>答对后自动跳到下一题（0.6秒）</span>
+            <input type="checkbox" id="optAutoNext" />
+          </label>
+          <label class="toggle-row">
+            <span>错题本中答对后自动移出</span>
+            <input type="checkbox" id="optAutoRemoveWrong" />
+          </label>
+        </div>
+
+        <div class="settings-section">
+          <h4>进度备份与迁移（本地自动保存）</h4>
+          <p class="muted-text">你的刷题记录、错题本、收藏和笔记已自动保存在浏览器本地。导出 JSON 文件可在电脑与手机间同步或防止误清缓存。</p>
+          <div class="btn-row">
+            <button class="btn btn-secondary btn-sm" id="btnExport">⬇ 导出进度 JSON</button>
+            <label class="btn btn-secondary btn-sm file-btn">
+              ⬆ 导入进度 JSON
+              <input type="file" id="inputImport" accept=".json" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-section danger-zone">
+          <h4>重置进度</h4>
+          <div class="btn-row">
+            <button class="btn btn-danger-outline btn-sm" id="btnResetCurrent">重置当前分类记录</button>
+            <button class="btn btn-danger btn-sm" id="btnResetAll">清空全部进度</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Mock Exam Config & Result Modal -->
+  <div class="modal-backdrop hidden" id="mockModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="mockModalTitle">⏱️ 模拟考试设置</h3>
+        <button class="close-btn" data-close="mockModal">✕</button>
+      </div>
+      <div class="modal-body" id="mockModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Cheat Sheet / Mnemonics Modal -->
+  <div class="modal-backdrop hidden" id="notesModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>📝 考前速记口诀</h3>
+        <button class="close-btn" data-close="notesModal">✕</button>
+      </div>
+      <div class="modal-body cheat-sheet">
+        <div class="cheat-card">
+          <h4>1. 怀孕期与性周期</h4>
+          <p><strong>怀孕期（天）：</strong>地鼠 16，小鼠 20，大鼠 22，兔 30，豚鼠 68。</p>
+          <p><strong>发情周期（天）：</strong>鼠类周期 4～5，豚鼠周期 16。</p>
+        </div>
+        <div class="cheat-card">
+          <h4>2. 有无胆囊（常考易混！）</h4>
+          <p><strong>无胆囊：</strong>大鼠、马、鹿、骆驼、鸽子（部分资料亦提及中国地鼠常考）。</p>
+          <p><strong>有胆囊：</strong>小鼠、兔、豚鼠、金黄地鼠、犬、猫、猴、猪。</p>
+        </div>
+        <div class="cheat-card">
+          <h4>3. 常见实验动物每胎产仔数</h4>
+          <ul>
+            <li>小鼠：6～12 只（平均 8～10 只）</li>
+            <li>大鼠：6～12 只（常见 8～15 只，平均 10 只）</li>
+            <li>金黄地鼠：5～10 只</li>
+            <li>豚鼠：2～4 只（妊娠期长，单胎少，出生即发育完全）</li>
+            <li>家兔：6～10 只</li>
+          </ul>
+        </div>
+        <div class="cheat-card">
+          <h4>4. 常见品系分类</h4>
+          <p><strong>封闭群小鼠：</strong>KM、ICR、NIH、CFW</p>
+          <p><strong>近交系小鼠：</strong>BALB/c、C57BL/6、DBA/2、C3H</p>
+          <p><strong>封闭群大鼠：</strong>SD、Wistar、Long-Evans</p>
+          <p><strong>近交系大鼠：</strong>SHR（自发性高血压）、BN（棕色挪威）、F344、WKY、LEW、ACI</p>
+        </div>
+        <div class="cheat-card">
+          <h4>5. 乳头对数</h4>
+          <p>胸 3 沟 2 都一样，大鼠腹中多 1 对；<br />小鼠 <strong>5 对</strong>无腹部，大鼠 <strong>6 对</strong>多 1 腹。</p>
+        </div>
+        <div class="cheat-card">
+          <h4>6. 动物实验核心公式与 3R 原则</h4>
+          <p><strong>反应公式：</strong>R = (A + B + C) × D + E<br />
+          A 共同反应、B 品种品系反应、C 个体反应（A+B+C 为遗传因素）、D 环境因素、E 实验误差。</p>
+          <p><strong>3R 原则：</strong>减少（Reduction）、替代（Replacement）、优化（Refinement）。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cloud Sync Modal -->
+  <div class="modal-backdrop hidden" id="syncModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>☁️ 云端自动同步</h3>
+        <button class="close-btn" data-close="syncModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="sync-status-card" id="syncStatusCard">
+          <div class="sync-status-row">
+            <strong>当前状态：</strong>
+            <span id="syncStatusText">未开启（仅保存在本机浏览器）</span>
+          </div>
+          <div class="sync-status-sub" id="syncLastTime">开启后，电脑与手机端答题、错题本、收藏、笔记将自动实时同步。</div>
+        </div>
+
+        <div class="sync-provider-tabs" id="syncProviderTabs">
+          <button class="sync-tab active" data-provider="gist">GitHub 私有云（推荐 · 全平台免费）</button>
+          <button class="sync-tab" data-provider="cf">Cloudflare 口令同步</button>
+        </div>
+
+        <!-- GitHub Gist Panel -->
+        <div id="syncPanelGist" class="sync-panel">
+          <p class="muted-text">
+            使用你自己的 GitHub 私有 Gist 免费储存进度，数据仅自己可见。
+            <a href="https://github.com/settings/tokens/new?scopes=gist&description=LabAnimalQuizSync" target="_blank" rel="noopener noreferrer" class="link-accent">点此一键生成 Token ↗</a>
+            （页面已自动勾选 <code>gist</code> 权限，拉到底部点绿色按钮即可复制）。
+          </p>
+          <div class="form-group">
+            <label for="inputGistToken">GitHub Token（以 ghp_ 开头）</label>
+            <input type="password" id="inputGistToken" placeholder="粘贴你的 GitHub Personal Access Token" autocomplete="off" />
+          </div>
+          <div class="form-group">
+            <label for="inputGistId">Gist ID（首次留空，系统会自动查找或创建）</label>
+            <input type="text" id="inputGistId" placeholder="自动识别，无需手动填写" autocomplete="off" />
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="btnConnectGist">连接并开启自动同步</button>
+          </div>
+        </div>
+
+        <!-- Cloudflare KV Panel -->
+        <div id="syncPanelCf" class="sync-panel hidden">
+          <p class="muted-text">
+            仅适用于部署在 <strong>Cloudflare Pages</strong> 且已绑定 KV 命名空间 <code>QUIZ_KV</code> 的站点。设置一个专属口令，电脑与手机输入同一口令即可同步。
+          </p>
+          <div class="form-group">
+            <label for="inputCfCode">专属同步口令（至少 6 位字母或数字）</label>
+            <input type="text" id="inputCfCode" placeholder="例如：dongwu2026my" autocomplete="off" />
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="btnConnectCf">启用口令同步</button>
+          </div>
+        </div>
+
+        <!-- Connected Actions -->
+        <div id="syncConnectedActions" class="settings-section hidden">
+          <h4>同步操作与多设备快捷绑定</h4>
+          <div class="btn-row" style="margin-bottom: 10px;">
+            <button class="btn btn-secondary btn-sm" id="btnSyncNow">🔄 立即同步</button>
+            <button class="btn btn-secondary btn-sm" id="btnPullCloud">⬇ 拉取云端覆盖本地</button>
+            <button class="btn btn-secondary btn-sm" id="btnPushCloud">⬆ 本地覆盖云端</button>
+          </div>
+          <div class="btn-row" style="margin-bottom: 10px;">
+            <button class="btn btn-primary btn-sm" id="btnCopySyncLink">🔗 复制手机一键同步链接</button>
+            <button class="btn btn-danger-outline btn-sm" id="btnDisconnectSync">退出云同步</button>
+          </div>
+          <p class="muted-text" style="margin-bottom: 0;">
+            💡 点击「复制手机一键同步链接」发到微信“文件传输助手”，手机点开即可自动绑定并同步进度（请勿将此链接分享给他人）。
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- Question Bank Data (Loaded via script tag so it works offline via file://) -->
+  <script src="data/questions.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
