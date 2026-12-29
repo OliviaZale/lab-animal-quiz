@@ -32,6 +32,7 @@
         theme: "light",
         autoNext: false,
         autoRemoveWrong: true,
+        onlyUnanswered: false,
       },
       examHistory: [],
       updatedAt: 0,
@@ -340,7 +341,7 @@
       document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === currentMode);
       });
-      if (!mockExam) {
+      if (!mockExam && !quickSession) {
         switchCategory(currentCat, false, { persist: false });
       } else {
         updateCategoryBadges();
@@ -351,7 +352,7 @@
     // Background merge: never interrupt user's current question or reshuffle random mode
     updateCategoryBadges();
     updateProgressBar();
-    if (!mockExam && currentList.length > 0) {
+    if (!mockExam && !quickSession && currentList.length > 0) {
       renderCurrentQuestion({ persist: false });
     }
   }
@@ -486,8 +487,15 @@
   let peekedIds = new Set();
   let autoNextTimer = null;
 
-  // Mock Exam state
+  // Mock Exam & Quick Sprint state
   let mockExam = null; // { questions: [], answers: {}, startTime, durationSec, timerId, finished }
+  let quickSession = null; // { questions: [], answers: {}, config: { tfCnt, scCnt, mcCnt, preferUnanswered, mixTypes } }
+
+  function getActiveList() {
+    if (mockExam) return mockExam.questions;
+    if (quickSession) return quickSession.questions;
+    return currentList;
+  }
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
@@ -521,40 +529,89 @@
 
   // Build question list for active category
   function getQuestionsByCategory(cat) {
+    let list;
     switch (cat) {
       case "tf":
-        return ALL_QUESTIONS.filter((q) => q.type === "tf");
+        list = ALL_QUESTIONS.filter((q) => q.type === "tf");
+        break;
       case "single":
-        return ALL_QUESTIONS.filter((q) => q.type === "single");
+        list = ALL_QUESTIONS.filter((q) => q.type === "single");
+        break;
       case "multi":
-        return ALL_QUESTIONS.filter((q) => q.type === "multi");
+        list = ALL_QUESTIONS.filter((q) => q.type === "multi");
+        break;
       case "wrong":
         return state.wrongBook.map((id) => QUESTION_MAP.get(id)).filter(Boolean);
       case "star":
-        return state.stars.map((id) => QUESTION_MAP.get(id)).filter(Boolean);
+        list = state.stars.map((id) => QUESTION_MAP.get(id)).filter(Boolean);
+        break;
       case "unanswered":
         return ALL_QUESTIONS.filter((q) => !state.records[q.id]);
       default:
-        return ALL_QUESTIONS.slice();
+        list = ALL_QUESTIONS.slice();
+        break;
     }
+    if (state.settings.onlyUnanswered) {
+      return list.filter((q) => !state.records[q.id]);
+    }
+    return list;
+  }
+
+  function updateOnlyUnansweredUI() {
+    const btn = $("btnOnlyUnanswered");
+    if (!btn) return;
+    const active = Boolean(state.settings.onlyUnanswered);
+    btn.classList.toggle("active", active);
+    btn.textContent = active ? "☑ 只看未做" : "☐ 只看未做";
   }
 
   function updateCategoryBadges() {
-    const tfCount = ALL_QUESTIONS.filter((q) => q.type === "tf").length;
-    const scCount = ALL_QUESTIONS.filter((q) => q.type === "single").length;
-    const mcCount = ALL_QUESTIONS.filter((q) => q.type === "multi").length;
+    const onlyUn = Boolean(state.settings.onlyUnanswered);
+    const allList = onlyUn ? ALL_QUESTIONS.filter((q) => !state.records[q.id]) : ALL_QUESTIONS;
+    const tfCount = allList.filter((q) => q.type === "tf").length;
+    const scCount = allList.filter((q) => q.type === "single").length;
+    const mcCount = allList.filter((q) => q.type === "multi").length;
+    const starCount = onlyUn
+      ? state.stars.filter((id) => QUESTION_MAP.has(id) && !state.records[id]).length
+      : state.stars.length;
+
+    const totalTf = ALL_QUESTIONS.filter((q) => q.type === "tf").length;
+    const totalSc = ALL_QUESTIONS.filter((q) => q.type === "single").length;
+    const totalMc = ALL_QUESTIONS.filter((q) => q.type === "multi").length;
     const answeredCount = Object.keys(state.records).length;
     const unansweredCount = Math.max(0, ALL_QUESTIONS.length - answeredCount);
 
-    $("cnt-all").textContent = ALL_QUESTIONS.length;
+    $("cnt-all").textContent = allList.length;
     $("cnt-tf").textContent = tfCount;
     $("cnt-single").textContent = scCount;
     $("cnt-multi").textContent = mcCount;
     $("cnt-wrong").textContent = state.wrongBook.length;
-    $("cnt-star").textContent = state.stars.length;
+    $("cnt-star").textContent = starCount;
     $("cnt-unanswered").textContent = unansweredCount;
 
-    $("bankSummary").textContent = `共 ${ALL_QUESTIONS.length} 题（判断 ${tfCount} · 单选 ${scCount} · 多选 ${mcCount}）`;
+    $("bankSummary").textContent = onlyUn
+      ? `只看未做：剩余 ${unansweredCount} 题（判断 ${tfCount} · 单选 ${scCount} · 多选 ${mcCount}）`
+      : `共 ${ALL_QUESTIONS.length} 题（判断 ${totalTf} · 单选 ${totalSc} · 多选 ${totalMc}）`;
+  }
+
+  function getPosKey(cat) {
+    return state.settings.onlyUnanswered && cat !== "wrong" && cat !== "unanswered"
+      ? `${cat}_unanswered`
+      : cat;
+  }
+
+  function resolveInitialIndex(list, cat, resetPos) {
+    if (!list.length) return 0;
+    if (resetPos || currentMode === "random" || state.settings.onlyUnanswered) {
+      return 0;
+    }
+    const posKey = getPosKey(cat);
+    const savedPos = state.positions[posKey] || 0;
+    if (savedPos >= list.length - 1) {
+      const firstUnanswered = list.findIndex((q) => !state.records[q.id]);
+      return firstUnanswered >= 0 ? firstUnanswered : 0;
+    }
+    return Math.max(0, savedPos);
   }
 
   function switchCategory(cat, resetPos = false, opts = {}) {
@@ -562,6 +619,10 @@
     if (mockExam && !mockExam.finished) {
       if (!confirm("当前正在模拟考试中，切换分类将退出本次模拟考，确定继续吗？")) return;
       exitMockExam(false);
+    }
+    if (quickSession) {
+      if (!confirm("当前正在随机快刷中，切换分类将退出本轮快刷，确定继续吗？")) return;
+      exitQuickSession(false, false);
     }
     const catChanged = state.lastCat !== cat;
     currentCat = cat;
@@ -571,9 +632,7 @@
       list = shuffle(list);
     }
     currentList = list;
-
-    const savedPos = resetPos ? 0 : (state.positions[cat] || 0);
-    currentIndex = Math.min(Math.max(0, savedPos), Math.max(0, currentList.length - 1));
+    currentIndex = resolveInitialIndex(currentList, cat, resetPos);
     multiDraft.clear();
     if (persist && (catChanged || resetPos)) {
       saveState();
@@ -583,6 +642,7 @@
     document.querySelectorAll("#categoryTabs .tab-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.cat === cat);
     });
+    updateOnlyUnansweredUI();
 
     renderCurrentQuestion({ persist });
   }
@@ -590,6 +650,10 @@
   function switchMode(mode) {
     if (mockExam && !mockExam.finished) {
       showToast("模拟考试期间无法切换模式");
+      return;
+    }
+    if (quickSession) {
+      showToast("随机快刷期间无需切换模式");
       return;
     }
     currentMode = mode;
@@ -605,7 +669,7 @@
       currentIndex = 0;
     } else {
       currentList = getQuestionsByCategory(currentCat);
-      currentIndex = Math.min(state.positions[currentCat] || 0, Math.max(0, currentList.length - 1));
+      currentIndex = resolveInitialIndex(currentList, currentCat, false);
     }
     multiDraft.clear();
     renderCurrentQuestion();
@@ -621,6 +685,19 @@
         : `未交卷`;
       $("progressFill").style.width = `${total ? (done / total) * 100 : 0}%`;
       $("mockProgressInfo").textContent = `已答 ${done} / ${total}`;
+      return;
+    }
+
+    if (quickSession) {
+      const total = quickSession.questions.length;
+      const ansArr = Object.values(quickSession.answers);
+      const done = ansArr.length;
+      const correct = ansArr.filter((a) => a.isCorrect).length;
+      const acc = done ? Math.round((correct / done) * 100) + "%" : "--";
+      $("progressText").textContent = `⚡ 随机快刷 第 ${currentIndex + 1} / ${total} 题 · 已答 ${done}`;
+      $("accuracyText").textContent = `本轮正确率 ${acc}`;
+      $("progressFill").style.width = `${total ? (done / total) * 100 : 0}%`;
+      $("quickProgressInfo").textContent = `已答 ${done} / ${total} · 答对 ${correct}`;
       return;
     }
 
@@ -655,7 +732,7 @@
     updateCategoryBadges();
     updateProgressBar();
 
-    const list = mockExam ? mockExam.questions : currentList;
+    const list = getActiveList();
     if (!list.length) {
       $("questionCard").classList.add("hidden");
       $("emptyState").classList.remove("hidden");
@@ -665,9 +742,11 @@
       } else if (currentCat === "star") {
         $("emptyTitle").textContent = "还没有收藏的题目";
         $("emptyDesc").textContent = "刷题时点击右上角「☆ 收藏」，可把重点题加入这里。";
-      } else if (currentCat === "unanswered") {
-        $("emptyTitle").textContent = "全部题目都已刷完！🏆";
-        $("emptyDesc").textContent = "可以去错题本巩固，或来一场模拟考试检验成果！";
+      } else if (currentCat === "unanswered" || state.settings.onlyUnanswered) {
+        $("emptyTitle").textContent = "当前分类未做题目已全部刷完！🏆";
+        $("emptyDesc").textContent = state.settings.onlyUnanswered
+          ? "可以切换其他题型继续刷未做题，或关闭「只看未做」复习已做题目。"
+          : "可以去错题本巩固，或来一场模拟考试检验成果！";
       } else {
         $("emptyTitle").textContent = "暂无题目";
         $("emptyDesc").textContent = "请检查题库文件是否加载成功。";
@@ -679,8 +758,9 @@
     $("questionCard").classList.remove("hidden");
 
     const q = list[currentIndex];
-    if (persist && !mockExam && currentMode !== "random" && state.positions[currentCat] !== currentIndex) {
-      state.positions[currentCat] = currentIndex;
+    const posKey = getPosKey(currentCat);
+    if (persist && !mockExam && !quickSession && currentMode !== "random" && !state.settings.onlyUnanswered && state.positions[posKey] !== currentIndex) {
+      state.positions[posKey] = currentIndex;
       saveState();
     }
 
@@ -704,8 +784,10 @@
     $("qStem").textContent = q.question;
 
     // Determine if answered / revealed
-    const record = mockExam ? mockExam.answers[q.id] : state.records[q.id];
-    const isRecite = !mockExam && currentMode === "recite";
+    const record = mockExam
+      ? mockExam.answers[q.id]
+      : (quickSession ? quickSession.answers[q.id] : state.records[q.id]);
+    const isRecite = !mockExam && !quickSession && currentMode === "recite";
     const isPeeked = !mockExam && peekedIds.has(q.id);
     const showResult = mockExam ? mockExam.finished : (Boolean(record) || isRecite || isPeeked);
 
@@ -861,11 +943,15 @@
       updatedAt: Date.now(),
     };
 
+    if (quickSession) {
+      quickSession.answers[q.id] = { selected: normalized, isCorrect };
+    }
+
     if (!isCorrect) {
       if (!state.wrongBook.includes(q.id)) {
         state.wrongBook.unshift(q.id);
       }
-    } else if (state.settings.autoRemoveWrong && currentCat === "wrong") {
+    } else if (!quickSession && state.settings.autoRemoveWrong && currentCat === "wrong") {
       state.wrongBook = state.wrongBook.filter((id) => id !== q.id);
       showToast("答对已自动移出错题本");
     }
@@ -874,7 +960,10 @@
     saveState();
     renderCurrentQuestion();
 
-    if (isCorrect && state.settings.autoNext && currentIndex < currentList.length - 1) {
+    const activeList = getActiveList();
+    if (quickSession && Object.keys(quickSession.answers).length === quickSession.questions.length) {
+      showToast("🎉 本轮快刷全部完成！可点击「结算本轮」查看成绩");
+    } else if (isCorrect && state.settings.autoNext && currentIndex < activeList.length - 1) {
       autoNextTimer = setTimeout(() => {
         goNext();
       }, 600);
@@ -890,7 +979,7 @@
   }
 
   function goNext() {
-    const list = mockExam ? mockExam.questions : currentList;
+    const list = getActiveList();
     if (currentIndex < list.length - 1) {
       currentIndex++;
       multiDraft.clear();
@@ -900,7 +989,7 @@
 
   // Answer Sheet Modal
   function openSheetModal() {
-    const list = mockExam ? mockExam.questions : currentList;
+    const list = getActiveList();
     $("sheetSub").textContent = `共 ${list.length} 题`;
     const grid = $("sheetGrid");
     grid.innerHTML = "";
@@ -920,6 +1009,11 @@
           } else {
             btn.classList.add("is-answered");
           }
+        }
+      } else if (quickSession) {
+        const ans = quickSession.answers[q.id];
+        if (ans) {
+          btn.classList.add(ans.isCorrect ? "is-correct" : "is-wrong");
         }
       } else {
         const rec = state.records[q.id];
@@ -980,6 +1074,7 @@
           return;
         }
         if (mockExam) exitMockExam(false);
+        if (quickSession) exitQuickSession(false, false);
         currentCat = "all";
         currentMode = currentMode === "random" ? "practice" : currentMode;
         currentList = ALL_QUESTIONS.slice();
@@ -1049,6 +1144,7 @@
       showToast("模拟考试正在进行中");
       return;
     }
+    if (quickSession) exitQuickSession(false, false);
     $("mockModalTitle").textContent = "⏱️ 模拟考试设置";
     const historyHtml = state.examHistory.length
       ? `<div class="settings-section"><h4>最近模拟考记录</h4>${state.examHistory
@@ -1192,6 +1288,156 @@
     switchCategory(currentCat, false);
   }
 
+  // ================= Random Quick Sprint Mode =================
+  function pickQuestionsForQuick(type, count, preferUnanswered) {
+    if (count <= 0) return [];
+    const pool = ALL_QUESTIONS.filter((q) => q.type === type);
+    if (!preferUnanswered) {
+      return shuffle(pool).slice(0, count);
+    }
+    const un = shuffle(pool.filter((q) => !state.records[q.id]));
+    if (un.length >= count) return un.slice(0, count);
+    const done = shuffle(pool.filter((q) => state.records[q.id]));
+    return [...un, ...done.slice(0, count - un.length)];
+  }
+
+  function openQuickConfigModal() {
+    if (mockExam && !mockExam.finished) {
+      showToast("请先交卷或退出当前模拟考");
+      return;
+    }
+    if (mockExam) exitMockExam(false);
+
+    const lastCfg = (quickSession && quickSession.config) || {
+      tfCnt: 20,
+      scCnt: 20,
+      mcCnt: 10,
+      preferUnanswered: true,
+      mixTypes: true,
+    };
+
+    $("mockModalTitle").textContent = "⚡ 随机快刷设置";
+    $("mockModalBody").innerHTML = `
+      <p class="muted-text">像模拟考一样自由抽题组卷，但<strong>每写完一题立刻出答案和解析</strong>，同时自动计入刷题进度和错题本！</p>
+      <div class="quick-presets">
+        <button class="btn btn-secondary btn-sm" type="button" data-qpreset="8,8,4">20 题小刷</button>
+        <button class="btn btn-secondary btn-sm" type="button" data-qpreset="20,20,10">50 题标准</button>
+        <button class="btn btn-secondary btn-sm" type="button" data-qpreset="40,40,20">100 题冲刺</button>
+      </div>
+      <div class="mock-form-row"><span>判断题数量</span><input type="number" id="quickTfCnt" value="${lastCfg.tfCnt}" min="0" max="200" /></div>
+      <div class="mock-form-row"><span>单选题数量</span><input type="number" id="quickScCnt" value="${lastCfg.scCnt}" min="0" max="200" /></div>
+      <div class="mock-form-row"><span>多选题数量</span><input type="number" id="quickMcCnt" value="${lastCfg.mcCnt}" min="0" max="200" /></div>
+      <label class="toggle-row" style="margin-top:8px;">
+        <span>优先抽取未做过的题</span>
+        <input type="checkbox" id="quickPreferUnanswered" ${lastCfg.preferUnanswered ? "checked" : ""} />
+      </label>
+      <label class="toggle-row">
+        <span>打乱题型顺序（完全随机）</span>
+        <input type="checkbox" id="quickMixTypes" ${lastCfg.mixTypes ? "checked" : ""} />
+      </label>
+      <div style="margin-top:16px; display:flex; justify-content:flex-end; gap:8px;">
+        <button class="btn btn-secondary" data-close="mockModal">取消</button>
+        <button class="btn btn-primary" id="btnStartQuick">开始随机快刷</button>
+      </div>
+    `;
+
+    $("mockModalBody").querySelectorAll("[data-qpreset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const [tf, sc, mc] = btn.dataset.qpreset.split(",");
+        $("quickTfCnt").value = tf;
+        $("quickScCnt").value = sc;
+        $("quickMcCnt").value = mc;
+      });
+    });
+
+    $("btnStartQuick").addEventListener("click", () => {
+      const cfg = {
+        tfCnt: Math.max(0, parseInt($("quickTfCnt").value, 10) || 0),
+        scCnt: Math.max(0, parseInt($("quickScCnt").value, 10) || 0),
+        mcCnt: Math.max(0, parseInt($("quickMcCnt").value, 10) || 0),
+        preferUnanswered: $("quickPreferUnanswered").checked,
+        mixTypes: $("quickMixTypes").checked,
+      };
+      startQuickSession(cfg);
+    });
+    openModal("mockModal");
+  }
+
+  function startQuickSession(cfg) {
+    let qs = [
+      ...pickQuestionsForQuick("tf", cfg.tfCnt, cfg.preferUnanswered),
+      ...pickQuestionsForQuick("single", cfg.scCnt, cfg.preferUnanswered),
+      ...pickQuestionsForQuick("multi", cfg.mcCnt, cfg.preferUnanswered),
+    ];
+    if (!qs.length) {
+      showToast("请至少选择 1 道题");
+      return;
+    }
+    if (cfg.mixTypes) {
+      qs = shuffle(qs);
+    }
+
+    closeModal("mockModal");
+    quickSession = {
+      questions: qs,
+      answers: {},
+      config: cfg,
+    };
+    $("quickBanner").classList.remove("hidden");
+    currentIndex = 0;
+    multiDraft.clear();
+    peekedIds.clear();
+    renderCurrentQuestion();
+    showToast(`⚡ 随机快刷开始，共 ${qs.length} 题（写一题出一答案）！`);
+  }
+
+  function finishQuickSession() {
+    if (!quickSession) return;
+    const total = quickSession.questions.length;
+    const ansEntries = Object.values(quickSession.answers);
+    const done = ansEntries.length;
+    const correct = ansEntries.filter((a) => a.isCorrect).length;
+    const wrong = done - correct;
+    const pct = done ? Math.round((correct / done) * 100) : 0;
+    const cfg = quickSession.config;
+
+    $("mockModalTitle").textContent = "⚡ 随机快刷本轮总结";
+    $("mockModalBody").innerHTML = `
+      <div class="mock-score-hero">
+        <div class="mock-score-num">${pct}%</div>
+        <div>已答 ${done} / ${total} 题 · 答对 ${correct} 题 · 答错 ${wrong} 题</div>
+      </div>
+      <p class="muted-text">本轮作答记录已自动保存，做错的题目已收入「错题本」。</p>
+      <div style="margin-top:16px; display:flex; justify-content:flex-end; gap:8px; flex-wrap:wrap;">
+        <button class="btn btn-secondary" data-close="mockModal">继续看本轮</button>
+        <button class="btn btn-secondary" id="btnQuickExitAfter">退出快刷</button>
+        <button class="btn btn-primary" id="btnQuickAgain">⚡ 再刷一组</button>
+      </div>
+    `;
+    $("btnQuickExitAfter").addEventListener("click", () => {
+      closeModal("mockModal");
+      exitQuickSession(false, true);
+    });
+    $("btnQuickAgain").addEventListener("click", () => {
+      startQuickSession(cfg);
+    });
+    openModal("mockModal");
+  }
+
+  function exitQuickSession(askConfirm = true, reloadCat = true) {
+    if (askConfirm && quickSession) {
+      const done = Object.keys(quickSession.answers).length;
+      if (done > 0 && done < quickSession.questions.length) {
+        if (!confirm("确定要退出本轮随机快刷吗？（已答题目进度已自动保存）")) return;
+      }
+    }
+    quickSession = null;
+    $("quickBanner").classList.add("hidden");
+    if (reloadCat) {
+      switchCategory(currentCat, false);
+    }
+  }
+
   // Modal helpers
   function openModal(id) {
     $(id).classList.remove("hidden");
@@ -1228,14 +1474,35 @@
       if (btn) switchMode(btn.dataset.mode);
     });
 
+    // Only unanswered filter toggle
+    $("btnOnlyUnanswered").addEventListener("click", () => {
+      if (mockExam && !mockExam.finished) {
+        showToast("模拟考试期间无法切换筛选");
+        return;
+      }
+      state.settings.onlyUnanswered = !state.settings.onlyUnanswered;
+      saveState();
+      updateOnlyUnansweredUI();
+      if (currentCat === "unanswered" && !state.settings.onlyUnanswered) {
+        switchCategory("all", false);
+      } else {
+        switchCategory(currentCat, true);
+      }
+      showToast(state.settings.onlyUnanswered ? "已开启：只看当前题型的未做题目" : "已关闭：显示当前题型的全部题目");
+    });
+
     // Navigation
     $("btnPrev").addEventListener("click", goPrev);
     $("btnNext").addEventListener("click", goNext);
-    $("btnBackAll").addEventListener("click", () => switchCategory("all"));
+    $("btnBackAll").addEventListener("click", () => {
+      state.settings.onlyUnanswered = false;
+      updateOnlyUnansweredUI();
+      switchCategory("all");
+    });
 
     // Multi-choice confirm
     $("btnConfirmMulti").addEventListener("click", () => {
-      const list = mockExam ? mockExam.questions : currentList;
+      const list = getActiveList();
       const q = list[currentIndex];
       if (!q || multiDraft.size === 0) return;
       submitAnswer(q, Array.from(multiDraft).sort().join(""));
@@ -1243,25 +1510,29 @@
 
     // Peek & Redo
     $("btnPeek").addEventListener("click", () => {
-      const q = currentList[currentIndex];
+      const q = getActiveList()[currentIndex];
       if (!q) return;
       peekedIds.add(q.id);
       renderCurrentQuestion();
     });
 
     $("btnRedo").addEventListener("click", () => {
-      const q = currentList[currentIndex];
+      const q = getActiveList()[currentIndex];
       if (!q) return;
-      delete state.records[q.id];
+      if (quickSession) {
+        delete quickSession.answers[q.id];
+      } else {
+        delete state.records[q.id];
+        saveState();
+      }
       peekedIds.delete(q.id);
       multiDraft.clear();
-      saveState();
       renderCurrentQuestion();
     });
 
     // Star & Remove wrong
     $("btnStar").addEventListener("click", () => {
-      const list = mockExam ? mockExam.questions : currentList;
+      const list = getActiveList();
       const q = list[currentIndex];
       if (!q) return;
       const idx = state.stars.indexOf(q.id);
@@ -1292,7 +1563,7 @@
     // User note auto-save
     let noteTimer = null;
     $("userNoteInput").addEventListener("input", (e) => {
-      const list = mockExam ? mockExam.questions : currentList;
+      const list = getActiveList();
       const q = list[currentIndex];
       if (!q) return;
       const val = e.target.value;
@@ -1400,6 +1671,7 @@
 
     $("btnSheet").addEventListener("click", openSheetModal);
     $("btnStats").addEventListener("click", openStatsModal);
+    $("btnQuick").addEventListener("click", openQuickConfigModal);
     $("btnMock").addEventListener("click", openMockConfigModal);
     $("btnNotes").addEventListener("click", () => openModal("notesModal"));
     $("btnSearch").addEventListener("click", () => {
@@ -1416,6 +1688,8 @@
 
     $("btnSubmitMock").addEventListener("click", () => submitMockExam(false));
     $("btnExitMock").addEventListener("click", () => exitMockExam(true));
+    $("btnFinishQuick").addEventListener("click", finishQuickSession);
+    $("btnExitQuick").addEventListener("click", () => exitQuickSession(true, true));
 
     // Close modals via close btn or backdrop
     document.addEventListener("click", (e) => {
@@ -1515,7 +1789,7 @@
         return;
       }
 
-      const list = mockExam ? mockExam.questions : currentList;
+      const list = getActiveList();
       const q = list[currentIndex];
       if (!q) return;
 
@@ -1532,8 +1806,10 @@
           goNext();
         }
       } else {
-        const record = mockExam ? mockExam.answers[q.id] : state.records[q.id];
-        if (record || (!mockExam && currentMode === "recite")) return;
+        const record = mockExam
+          ? mockExam.answers[q.id]
+          : (quickSession ? quickSession.answers[q.id] : state.records[q.id]);
+        if (record || (!mockExam && !quickSession && currentMode === "recite")) return;
         const k = e.key.toUpperCase();
         if (q.type === "tf") {
           if (k === "1" || k === "T" || k === "Y") handleOptionClick(q, "√");

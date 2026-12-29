@@ -193,6 +193,7 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 .segmented {
@@ -233,6 +234,13 @@ body {
 .pill-btn:hover {
   border-color: var(--primary);
   color: var(--primary);
+}
+
+.filter-toggle.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+  font-weight: 600;
 }
 
 /* Progress Strip */
@@ -1112,6 +1120,35 @@ mark {
   color: var(--primary);
   font-weight: 600;
   text-decoration: underline;
+}
+
+.quick-banner {
+  background: var(--primary-soft);
+  border: 1px solid var(--primary);
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.quick-banner-info {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+}
+.quick-banner-info strong {
+  color: var(--primary);
+}
+.quick-presets {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
 }
 
 /* Toast */

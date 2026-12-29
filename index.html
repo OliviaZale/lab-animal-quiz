@@ -9,7 +9,7 @@
   <title>实验动物学题库 · 智能刷题系统</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧬</text></svg>" />
-  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="styles.css?v=3" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -29,6 +29,7 @@
         <button class="icon-btn" id="btnSync" title="云端自动同步设置"><span class="sync-dot" id="syncDot"></span>☁️ <span class="btn-label" id="syncBtnLabel">云同步</span></button>
         <button class="icon-btn" id="btnSearch" title="搜索题目 (Ctrl+K)">🔍 <span class="btn-label">搜题</span></button>
         <button class="icon-btn" id="btnNotes" title="考前速记口诀">📝 <span class="btn-label">口诀</span></button>
+        <button class="icon-btn" id="btnQuick" title="随机快刷（定量抽题，逐题出答案）">⚡ <span class="btn-label">快刷</span></button>
         <button class="icon-btn" id="btnMock" title="模拟考试">⏱️ <span class="btn-label">模拟考</span></button>
         <button class="icon-btn" id="btnStats" title="学习统计与进度管理">📊 <span class="btn-label">进度</span></button>
         <button class="icon-btn" id="btnTheme" title="切换深浅色主题">🌙</button>
@@ -53,6 +54,7 @@
           <button class="seg-btn" data-mode="recite">背题</button>
           <button class="seg-btn" data-mode="random">随机</button>
         </div>
+        <button class="pill-btn filter-toggle" id="btnOnlyUnanswered" title="只刷当前题型中未做过的题目">☐ 只看未做</button>
         <button class="pill-btn" id="btnSheet" title="打开答题卡">📋 答题卡</button>
       </div>
     </section>
@@ -80,6 +82,18 @@
         <div class="mock-banner-actions">
           <button class="btn btn-primary btn-sm" id="btnSubmitMock">交卷评分</button>
           <button class="btn btn-ghost btn-sm" id="btnExitMock">退出</button>
+        </div>
+      </div>
+
+      <!-- Quick Sprint Banner (only visible during random quick sprint) -->
+      <div id="quickBanner" class="quick-banner hidden">
+        <div class="quick-banner-info">
+          <strong>⚡ 随机快刷中</strong>
+          <span id="quickProgressInfo">已答 0 / 50 · 正确 0</span>
+        </div>
+        <div class="mock-banner-actions">
+          <button class="btn btn-primary btn-sm" id="btnFinishQuick">结算本轮</button>
+          <button class="btn btn-ghost btn-sm" id="btnExitQuick">退出</button>
         </div>
       </div>
 
@@ -374,6 +388,6 @@
 
   <!-- Question Bank Data (Loaded via script tag so it works offline via file://) -->
   <script src="data/questions.js?v=2"></script>
-  <script src="app.js?v=3"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>
