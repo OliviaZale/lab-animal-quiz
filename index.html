@@ -9,7 +9,7 @@
   <title>实验动物学题库 · 智能刷题系统</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧬</text></svg>" />
-  <link rel="stylesheet" href="styles.css?v=3" />
+  <link rel="stylesheet" href="styles.css?v=4" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -259,51 +259,181 @@
     </div>
   </div>
 
-  <!-- Cheat Sheet / Mnemonics Modal -->
+  <!-- Cheat Sheet / Mnemonics & Frequent Mistakes Modal -->
   <div class="modal-backdrop hidden" id="notesModal">
-    <div class="modal">
+    <div class="modal modal-lg">
       <div class="modal-header">
-        <h3>📝 考前速记口诀</h3>
+        <h3>📝 考前速记口诀 & 常错总结</h3>
         <button class="close-btn" data-close="notesModal">✕</button>
       </div>
-      <div class="modal-body cheat-sheet">
-        <div class="cheat-card">
-          <h4>1. 怀孕期与性周期</h4>
-          <p><strong>怀孕期（天）：</strong>地鼠 16，小鼠 20，大鼠 22，兔 30，豚鼠 68。</p>
-          <p><strong>发情周期（天）：</strong>鼠类周期 4～5，豚鼠周期 16。</p>
+      <div class="notes-tabs-bar">
+        <div class="sync-provider-tabs" id="notesTabs" style="margin-bottom:0;">
+          <button class="sync-tab active" data-ntab="mnemonics">📚 全题库高频口诀（13 专题）</button>
+          <button class="sync-tab" data-ntab="mistakes">🎯 我的高频错题总结 <span class="badge" id="cnt-freq-wrong">0</span></button>
         </div>
-        <div class="cheat-card">
-          <h4>2. 有无胆囊（常考易混！）</h4>
-          <p><strong>无胆囊：</strong>大鼠、马、鹿、骆驼、鸽子（部分资料亦提及中国地鼠常考）。</p>
-          <p><strong>有胆囊：</strong>小鼠、兔、豚鼠、金黄地鼠、犬、猫、猴、猪。</p>
+      </div>
+
+      <!-- Tab 1: Full Bank Mnemonics -->
+      <div id="notesPanelMnemonics" class="modal-body cheat-sheet">
+        <div class="notes-search-wrap">
+          <input type="text" id="notesSearchInput" placeholder="输入关键词快速定位口诀（如：胆囊、体温、裸鼠、过滤、交配、维生素）..." />
         </div>
-        <div class="cheat-card">
-          <h4>3. 常见实验动物每胎产仔数</h4>
-          <ul>
-            <li>小鼠：6～12 只（平均 8～10 只）</li>
-            <li>大鼠：6～12 只（常见 8～15 只，平均 10 只）</li>
-            <li>金黄地鼠：5～10 只</li>
-            <li>豚鼠：2～4 只（妊娠期长，单胎少，出生即发育完全）</li>
-            <li>家兔：6～10 只</li>
-          </ul>
+        <div id="mnemonicsList">
+          <div class="cheat-card">
+            <h4>1. 怀孕期、发情周期与每胎产仔数</h4>
+            <p><strong>怀孕期（天）：</strong>地鼠 <strong>16</strong>，小鼠 <strong>20</strong>，大鼠 <strong>22</strong>，兔 <strong>30</strong>，豚鼠 <strong>68</strong>（犬/猫约 60 天）。</p>
+            <p><strong>发情周期（天）：</strong>大/小鼠/地鼠 <strong>4～5 天</strong>，豚鼠 <strong>16 天</strong>；家兔和猫属于<strong>刺激性排卵</strong>（交配后才排卵）。</p>
+            <p><strong>每胎产仔数：</strong>小鼠 6～12 只（均 8～10）；大鼠 6～12 只（常见 8～15）；金黄地鼠 5～10 只；家兔 6～10 只；<strong>豚鼠 2～4 只</strong>（孕期长、出生即发育完全睁眼有毛）。</p>
+          </div>
+
+          <div class="cheat-card">
+            <h4>2. 生理解剖高频易混（胆囊 / 呕吐 / 汗腺 / 颊囊 / 维生素 C）</h4>
+            <ul>
+              <li><strong>无胆囊：</strong><strong>大鼠、马、鹿、骆驼、鸽子、中国地鼠</strong>；<strong>有胆囊：</strong>小鼠、兔、豚鼠、金黄地鼠、犬、猫、猴、猪。</li>
+              <li><strong>不能呕吐：</strong>大鼠、小鼠、兔、豚鼠（啮齿类和兔类无呕吐反射）；<strong>易呕吐：</strong>犬、猫、猪、猴（常用于催吐/止吐实验）。</li>
+              <li><strong>汗腺特点：</strong>大鼠、小鼠、犬汗腺极不发达（大鼠仅<strong>爪垫</strong>有汗腺，靠<strong>尾巴</strong>散热；犬靠<strong>伸舌喘气</strong>散热）；<strong>鸡无汗腺且无膀胱</strong>。</li>
+              <li><strong>颊囊：</strong><strong>金黄地鼠</strong>颊囊缺乏腺体与完整淋巴管通路，属<strong>免疫豁免区</strong>，极适合<strong>肿瘤与组织移植</strong>；猕猴也有颊囊，但仅用于贮存食物，<strong>不是</strong>免疫器官。</li>
+              <li><strong>不能自身合成维生素 C：</strong><strong>豚鼠、灵长类（人、猕猴）</strong>（必须外源补充，豚鼠是坏血病经典模型）；家兔、大/小鼠能自身合成。</li>
+              <li><strong>抗生素敏感：</strong><strong>豚鼠</strong>对青霉素等抗生素极度敏感（易引起肠道菌群失调致死）。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>3. 动物分类（纲 / 目）与食性 / 冬眠 / 换毛</h4>
+            <ul>
+              <li><strong>啮齿目：</strong>小鼠、大鼠、豚鼠、地鼠、长爪沙鼠、旱獭（<strong>注意：家兔、鼠兔属于兔形目，不是啮齿目！</strong>）。</li>
+              <li><strong>偶蹄目 vs 奇蹄目：</strong><strong>猪、牛、羊</strong>属于<strong>偶蹄目</strong>；<strong>马</strong>属于<strong>奇蹄目</strong>（常考错题：把马混进偶蹄目或把猪混进反刍动物；<strong>牛、羊反刍，马、猪、兔不反刍</strong>）。</li>
+              <li><strong>鸟纲：</strong>鸡属<strong>鸡形目</strong>，鸽属<strong>鸽形目</strong>（不要混在一起）。</li>
+              <li><strong>草食性：</strong>豚鼠、兔、鼠兔、长爪沙鼠、牛、马、羊；<strong>杂食性：</strong>小鼠、大鼠、地鼠、猪、猴；<strong>肉食性：</strong>犬、猫。</li>
+              <li><strong>冬眠：</strong>一般地鼠（金黄地鼠）、青蛙、蟾蜍、旱獭有冬眠；<strong>中国地鼠无冬眠现象</strong>。</li>
+              <li><strong>换毛：</strong>成年家兔春秋两季各换毛 1 次；鼠兔冬夏两季各换毛 1 次；猫也有换毛现象。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>4. 正常体温、寿命与乳头对数</h4>
+            <ul>
+              <li><strong>正常体温（℃）：</strong>大鼠 <strong>37.5</strong>、小型猪 <strong>38</strong>、犬 <strong>38.8</strong>、兔 <strong>39.2</strong>、鸡 <strong>41.5</strong>。</li>
+              <li><strong>常见寿命：</strong>小鼠 1.5～2 年（约 2 年）、大鼠 2～3 年、<strong>豚鼠一般 6 年</strong>、家兔 5～8 年、犬 10～15 年。</li>
+              <li><strong>乳头对数口诀：</strong>胸 3 沟 2 都一样，大鼠腹中多 1 对 → <strong>小鼠 5 对</strong>（胸 3 腹股沟 2），<strong>大鼠 6 对</strong>（胸 3 腹 1 腹股沟 2）。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>5. 常见品系速辨（封闭群 vs 近交系）</h4>
+            <p><strong>封闭群小鼠：</strong>KM（昆明）、ICR、NIH、CFW。</p>
+            <p><strong>近交系小鼠：</strong>BALB/c（白化、抗肿瘤/单抗）、C57BL/6（黑毛、最常用、嗜酒）、DBA/2（最早培育的近交系）、C3H。</p>
+            <p><strong>封闭群大鼠：</strong>SD、Wistar、Long-Evans。</p>
+            <p><strong>近交系大鼠：</strong>SHR（自发性高血压）、WKY（SHR 对照）、F344、BN（棕色挪威）、LEW、ACI。</p>
+            <p><strong>重要应用易混：</strong><strong>金黄地鼠</strong>→肿瘤、传染病、组织移植（<strong>不含</strong>糖尿病）；<strong>中国地鼠</strong>→自发性糖尿病研究；<strong>小鼠</strong>是继人之后第二个完成基因组测序的哺乳动物。</p>
+          </div>
+
+          <div class="cheat-card">
+            <h4>6. 遗传学质量控制与繁育交配（高频数字！）</h4>
+            <ul>
+              <li><strong>近交系定义：</strong>至少连续 <strong>20 代</strong>全同胞兄妹（或亲子）交配，近交系数达 <strong>98.6%</strong> 以上。</li>
+              <li><strong>封闭群引种：</strong>小型啮齿类封闭群引种数目一般不少于 <strong>25 对</strong>，每代近交系数上升不超过 <strong>1%</strong>。</li>
+              <li><strong>封闭群交配法（按每代雄种数记）：</strong>
+                <br />• <strong>10～25 只</strong>：<strong>最佳避免近交法</strong>（也可用循环交配法）；
+                <br />• <strong>26～100 只</strong>：<strong>循环交配法</strong>（也可用最佳避免近交法）；
+                <br />• <strong>&gt;100 只</strong>：<strong>随机交配法</strong>（也可用循环交配法）。</li>
+              <li><strong>杂交 F1 生产：</strong>采用<strong>循环交配或定期交配</strong>（不用随机交配）；F1 基因型均一、生活力强，但不可留种。</li>
+              <li><strong>生化标记位点：</strong>近交系<strong>小鼠</strong>选 10 条染色体上 <strong>13 个</strong>位点；近交系<strong>大鼠</strong>选 <strong>9 个</strong>位点（别记反！）。</li>
+              <li><strong>同源突变系 vs 同源导入系：</strong>单个标记基因<strong>自发改变</strong>→<strong>同源突变系</strong>；通过杂交/回交<strong>人工导入</strong>一小段染色体基因→<strong>同源导入系</strong>。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>7. 免疫缺陷动物速辨（必考！）</h4>
+            <ul>
+              <li><strong>裸鼠（nu/nu）：</strong>先天无胸腺 → <strong>T 淋巴细胞缺陷</strong>（细胞免疫缺陷），对异体移植排斥反应极小，极适合人体肿瘤异种移植和皮肤病学研究。</li>
+              <li><strong>CBA/N 小鼠：</strong><strong>B 淋巴细胞</strong>功能缺陷（体液免疫缺陷）。</li>
+              <li><strong>Beige 小鼠：</strong><strong>NK 细胞</strong>功能缺陷（常考错题：说它属于 B 细胞缺陷 → 错！）。</li>
+              <li><strong>SCID 小鼠：</strong>重症联合免疫缺陷 → <strong>T + B 淋巴细胞双缺陷</strong>。</li>
+              <li><strong>AIDS 模型：</strong>属于<strong>获得性</strong>免疫缺陷动物模型（免疫缺陷动物既包括自发/基因突变，也包括人工诱发）。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>8. 微生物四级分类与检测频率</h4>
+            <ul>
+              <li><strong>四级由低到高：</strong>普通级（CV）→ 清洁级（CL）→ 无特定病原体级（SPF）→ 无菌级（GF，含悉生动物）。</li>
+              <li><strong>检测频率口诀：</strong><strong>普通、清洁、SPF 每 3 个月至少 1 次；无菌动物每年至少 1 次</strong>（考题常把 3 个月偷换成 6 个月 → 错！）。</li>
+              <li><strong>饮水要求：</strong>清洁级及以上动物饮用水必须灭菌处理（普通自来水不行）。</li>
+              <li><strong>清洁级 vs SPF 级控制指标：</strong>SPF 级排除的病原菌和病毒比清洁级更多（如 SPF 级大鼠需排除肺炎克雷伯杆菌、金葡菌、绿脓杆菌等；常考把 SPF 级全套指标张冠李戴成清洁级 → 错！）。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>9. 环境设施、气压梯度与空气过滤（超高频！）</h4>
+            <ul>
+              <li><strong>气压梯度（屏障环境从高到低）：</strong><strong>洁净走廊 &gt; 洁净准备室 &gt; 动物生产/实验区 &gt; 污物走廊 &gt; 非洁净区</strong>（口诀：廊 → 准备 → 动物 → 污廊 → 非洁，考题常把“动物区”和“准备室”调换 → 错！）。</li>
+              <li><strong>换气次数与风速（静态）：</strong>大/小鼠<strong>屏障环境</strong> <strong>10～20 次/h</strong>；犬/兔<strong>普通环境</strong> <strong>8～10 次/h</strong>；气流速度均为 <strong>0.1～0.2 m/s</strong>。</li>
+              <li><strong>三级空气过滤（10 万级以下必须三级过滤）：</strong>
+                <br />• <strong>粗效（初效）</strong>：设在<strong>新风口</strong>，滤 <strong>&gt;10 μm</strong>（严禁油浸）；
+                <br />• <strong>中效</strong>：设在系统<strong>正压处</strong>，滤 <strong>1～10 μm</strong>，保护高效；
+                <br />• <strong>高效（HEPA）</strong>：设在系统<strong>末端</strong>，滤 <strong>&lt;1 μm</strong>（玻璃/石棉/合成纤维滤纸）。</li>
+              <li><strong>相对湿度定义：</strong>某一温度下<strong>绝对湿度与饱和湿度的比值</strong>（不是“最大含水量”）。</li>
+              <li><strong>氨浓度与噪声：</strong>氨浓度过高促进<strong>支原体</strong>生长，诱发肺炎/中耳炎；噪声严重影响生殖（流产、食仔）及白细胞/血压/皮质酮。</li>
+              <li><strong>设施分类：</strong>生产型（繁育生产）vs 使用型（科研/教学/检定），常考互换定义。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>10. 饲料、营养与储存易混点</h4>
+            <ul>
+              <li><strong>含水率与保质期：</strong>颗粒饲料含水率应 <strong>&lt;11%</strong>（高于 11% 易霉变）；空调环境天然原料饲料应在 <strong>6 个月内</strong>用完。</li>
+              <li><strong>饲料形态：</strong>大鼠、小鼠、豚鼠、<strong>兔</strong>→<strong>颗粒饲料</strong>；<strong>狗、猫</strong>→<strong>膨化饲料</strong>（考题常把兔和狗互换 → 错！）。</li>
+              <li><strong>维生素分类（常考张冠李戴！）：</strong><strong>脂溶性 = A、D、E、K</strong>（溶于脂肪）；<strong>水溶性 = B 族、C</strong>（溶于水）。</li>
+              <li><strong>不饱和脂肪酸：</strong>极易氧化酸败，酸败后<strong>不可食用</strong>；高脂肪饲料宜额外添加<strong>维生素 E</strong>（抗氧化）。</li>
+              <li><strong>标签与添加剂：</strong>商品化饲料<strong>必须</strong>附有标签（不能按用户需要决定）；常规饲料<strong>不应</strong>加抗生素。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>11. 麻醉剂、抢救药与最大给药量</h4>
+            <ul>
+              <li><strong>常见麻醉剂：</strong>吸入最常用<strong>乙醚</strong>；全身常用<strong>水合氯醛、氯胺酮、戊巴比妥钠</strong>；局部常用<strong>普鲁卡因、利多卡因、的卡因</strong>。</li>
+              <li><strong>抢救/复苏药（别和麻醉剂混！）：</strong><strong>碳酸氢钠、肾上腺素、美解眠、戊四氮、可拉明（尼可刹米）</strong>；维生素 K 是止血药。</li>
+              <li><strong>标准体重最大给药量参考：</strong>
+                <br />• <strong>腹腔注射：</strong>小鼠 ≤1.0 mL，大鼠 ≤2.0 mL，兔/猫 ≤5.0 mL；
+                <br />• <strong>灌胃：</strong>小鼠 ≤0.8 mL，大鼠 ≤5.0 mL；
+                <br />• <strong>静脉注射：</strong>大鼠 ≤4.0 mL，兔 ≤10 mL。</li>
+              <li><strong>灌胃与安乐死：</strong>灌胃比口服剂量准；安乐死既减轻动物痛苦，也<strong>直接影响实验结果</strong>（减少应激干扰）。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>12. 常见烈性传染病与人畜共患病</h4>
+            <ul>
+              <li><strong>鼠痘（脱脚病）：</strong>实验小鼠最严重的烈性传染病，四肢/尾/头肿胀溃烂脱趾；隐性感染也会严重干扰实验；饲养员和节肢动物可机械传播；一旦发生必须<strong>全群扑杀 + 彻底消毒</strong>。</li>
+              <li><strong>常见人畜共患病：</strong>流行性出血热（汉坦病毒，大/小鼠可携带）、淋巴细胞脉络丛脑膜炎（LCMV）、狂犬病、猴 B 病毒、沙门菌病、弓形虫病、皮肤真菌病等。</li>
+            </ul>
+          </div>
+
+          <div class="cheat-card">
+            <h4>13. 核心公式、3R 原则与法规年份</h4>
+            <ul>
+              <li><strong>动物实验反应公式：</strong><strong>R = (A + B + C) × D + E</strong>
+                <br />A 共同反应、B 品种品系反应、C 个体反应（<strong>A+B+C 为遗传因素</strong>）、D 环境因素、E 实验误差（R 才是总反应，不是 A！）。</li>
+              <li><strong>3R 原则：</strong>减少（Reduction）、替代（Replacement）、优化（Refinement）。</li>
+              <li><strong>法规与许可证：</strong>《实验动物管理条例》于 <strong>1988 年</strong>经国务院批准、原国家科委（科技部）颁布第 2 号令（共 <strong>6 章</strong>，不是 5 章）；生产与使用实验动物（含教学/自用）均须依法取得<strong>生产许可证 / 使用许可证</strong>，且须经<strong>国家指定环境监测机构</strong>监测达标（不可仅凭自检）。</li>
+              <li><strong>学科诞生：</strong>实验动物科学于 <strong>20 世纪 50 年代</strong>成为独立学科。</li>
+            </ul>
+          </div>
         </div>
-        <div class="cheat-card">
-          <h4>4. 常见品系分类</h4>
-          <p><strong>封闭群小鼠：</strong>KM、ICR、NIH、CFW</p>
-          <p><strong>近交系小鼠：</strong>BALB/c、C57BL/6、DBA/2、C3H</p>
-          <p><strong>封闭群大鼠：</strong>SD、Wistar、Long-Evans</p>
-          <p><strong>近交系大鼠：</strong>SHR（自发性高血压）、BN（棕色挪威）、F344、WKY、LEW、ACI</p>
+      </div>
+
+      <!-- Tab 2: User's Frequent Mistakes Summary (Dynamic) -->
+      <div id="notesPanelMistakes" class="modal-body hidden">
+        <div class="mistakes-toolbar">
+          <div id="mistakesSummaryText" class="muted-text" style="margin-bottom:0;">正在统计你的高频错题...</div>
+          <div class="btn-row">
+            <button class="btn btn-primary btn-sm" id="btnSprintMistakes">⚡ 专刷高频错题</button>
+            <button class="btn btn-secondary btn-sm" id="btnCopyMistakes">📋 复制速记文本</button>
+          </div>
         </div>
-        <div class="cheat-card">
-          <h4>5. 乳头对数</h4>
-          <p>胸 3 沟 2 都一样，大鼠腹中多 1 对；<br />小鼠 <strong>5 对</strong>无腹部，大鼠 <strong>6 对</strong>多 1 腹。</p>
-        </div>
-        <div class="cheat-card">
-          <h4>6. 动物实验核心公式与 3R 原则</h4>
-          <p><strong>反应公式：</strong>R = (A + B + C) × D + E<br />
-          A 共同反应、B 品种品系反应、C 个体反应（A+B+C 为遗传因素）、D 环境因素、E 实验误差。</p>
-          <p><strong>3R 原则：</strong>减少（Reduction）、替代（Replacement）、优化（Refinement）。</p>
-        </div>
+        <div id="mistakesList"></div>
       </div>
     </div>
   </div>
@@ -388,6 +518,6 @@
 
   <!-- Question Bank Data (Loaded via script tag so it works offline via file://) -->
   <script src="data/questions.js?v=2"></script>
-  <script src="app.js?v=6"></script>
+  <script src="app.js?v=7"></script>
 </body>
 </html>

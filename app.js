@@ -1439,6 +1439,113 @@
   }
 
   // Modal helpers
+  function formatCorrectAnswerText(q) {
+    if (q.type === "tf") return q.answer === "√" ? "正确 (√)" : "错误 (×)";
+    const parts = q.answer.split("").map((k) => `${k}. ${(q.options && q.options[k]) || ""}`);
+    return `${q.answer}（${parts.join("；")}）`;
+  }
+
+  function getFrequentMistakes() {
+    const idSet = new Set(state.wrongBook);
+    for (const [id, rec] of Object.entries(state.records)) {
+      if (rec && ((rec.wrongCount || 0) > 0 || !rec.isCorrect)) {
+        idSet.add(id);
+      }
+    }
+    const items = [];
+    idSet.forEach((id) => {
+      const q = QUESTION_MAP.get(id);
+      if (!q) return;
+      const rec = state.records[id] || {};
+      const wrongCount = Math.max(rec.wrongCount || 0, state.wrongBook.includes(id) ? 1 : 0);
+      items.push({ q, wrongCount, updatedAt: rec.updatedAt || 0 });
+    });
+    items.sort((a, b) => b.wrongCount - a.wrongCount || b.updatedAt - a.updatedAt);
+    return items;
+  }
+
+  function renderFrequentMistakes() {
+    const items = getFrequentMistakes();
+    $("cnt-freq-wrong").textContent = items.length;
+    const listEl = $("mistakesList");
+    const summaryEl = $("mistakesSummaryText");
+
+    if (!items.length) {
+      summaryEl.textContent = "目前还没有做错的题目，继续刷题后这里会自动为你归纳高频易错点！";
+      listEl.innerHTML = `<div class="empty-state" style="padding:28px 12px;"><div class="empty-icon">🌟</div><p>暂无错题记录，刷题中答错的题目会自动按出错次数汇总到这里。</p></div>`;
+      return;
+    }
+
+    const tfC = items.filter((i) => i.q.type === "tf").length;
+    const scC = items.filter((i) => i.q.type === "single").length;
+    const mcC = items.filter((i) => i.q.type === "multi").length;
+    const multiWrong = items.filter((i) => i.wrongCount >= 2).length;
+    summaryEl.textContent = `共 ${items.length} 道错题（判断 ${tfC} · 单选 ${scC} · 多选 ${mcC}${multiWrong ? ` · 反复错 ${multiWrong} 题` : ""}），按出错次数从高到低排列：`;
+
+    listEl.innerHTML = "";
+    const frag = document.createDocumentFragment();
+    items.slice(0, 80).forEach((item) => {
+      const { q, wrongCount } = item;
+      const card = document.createElement("div");
+      card.className = "mistake-card";
+      const note = state.notes[q.id];
+      card.innerHTML = `
+        <div class="mistake-card-head">
+          <div class="mistake-meta">
+            <span class="q-type-tag type-${q.type}">${TYPE_LABELS[q.type]}</span>
+            <span class="q-orig-num">#${q.num}</span>
+            <span class="wrong-count-pill">错 ${wrongCount} 次</span>
+          </div>
+          <button class="btn btn-ghost btn-sm js-jump-mistake">去重刷 →</button>
+        </div>
+        <div class="mistake-stem">${escapeHtml(q.question)}</div>
+        <div class="mistake-ans">✅ 正确答案：${escapeHtml(formatCorrectAnswerText(q))}</div>
+        <div class="mistake-exp">💡 ${escapeHtml(q.explanation || "暂无解析")}</div>
+        ${note ? `<div class="mistake-note">📌 我的笔记：${escapeHtml(note)}</div>` : ""}
+      `;
+      card.querySelector(".js-jump-mistake").addEventListener("click", () => {
+        closeModal("notesModal");
+        if (mockExam && !mockExam.finished) {
+          showToast("模拟考期间无法跳转题库");
+          return;
+        }
+        if (mockExam) exitMockExam(false);
+        if (quickSession) exitQuickSession(false, false);
+        state.settings.onlyUnanswered = false;
+        updateOnlyUnansweredUI();
+        currentCat = "all";
+        currentMode = currentMode === "random" ? "practice" : currentMode;
+        currentList = ALL_QUESTIONS.slice();
+        currentIndex = currentList.findIndex((x) => x.id === q.id);
+        document.querySelectorAll("#categoryTabs .tab-btn").forEach((b) =>
+          b.classList.toggle("active", b.dataset.cat === "all")
+        );
+        document.querySelectorAll("#modeSwitch .seg-btn").forEach((b) =>
+          b.classList.toggle("active", b.dataset.mode === currentMode)
+        );
+        renderCurrentQuestion({ persist: false });
+      });
+      frag.appendChild(card);
+    });
+    listEl.appendChild(frag);
+  }
+
+  function switchNotesTab(tab) {
+    document.querySelectorAll("#notesTabs .sync-tab").forEach((b) => {
+      b.classList.toggle("active", b.dataset.ntab === tab);
+    });
+    $("notesPanelMnemonics").classList.toggle("hidden", tab !== "mnemonics");
+    $("notesPanelMistakes").classList.toggle("hidden", tab !== "mistakes");
+    if (tab === "mistakes") {
+      renderFrequentMistakes();
+    }
+  }
+
+  function openNotesModal() {
+    renderFrequentMistakes();
+    openModal("notesModal");
+  }
+
   function openModal(id) {
     $(id).classList.remove("hidden");
   }
@@ -1673,7 +1780,62 @@
     $("btnStats").addEventListener("click", openStatsModal);
     $("btnQuick").addEventListener("click", openQuickConfigModal);
     $("btnMock").addEventListener("click", openMockConfigModal);
-    $("btnNotes").addEventListener("click", () => openModal("notesModal"));
+    $("btnNotes").addEventListener("click", openNotesModal);
+    $("notesTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".sync-tab");
+      if (btn) switchNotesTab(btn.dataset.ntab);
+    });
+    $("notesSearchInput").addEventListener("input", (e) => {
+      const kw = e.target.value.trim().toLowerCase();
+      document.querySelectorAll("#mnemonicsList .cheat-card").forEach((card) => {
+        const match = !kw || card.textContent.toLowerCase().includes(kw);
+        card.classList.toggle("hidden", !match);
+      });
+    });
+    $("btnSprintMistakes").addEventListener("click", () => {
+      const items = getFrequentMistakes();
+      if (!items.length) {
+        showToast("目前还没有错题记录，先去刷题吧！");
+        return;
+      }
+      if (mockExam && !mockExam.finished) {
+        showToast("请先结束当前模拟考");
+        return;
+      }
+      if (mockExam) exitMockExam(false);
+      const picked = items.slice(0, 30).map((it) => it.q);
+      closeModal("notesModal");
+      quickSession = {
+        questions: picked,
+        answers: {},
+        config: { tfCnt: 20, scCnt: 20, mcCnt: 10, preferUnanswered: true, mixTypes: true },
+      };
+      $("quickBanner").classList.remove("hidden");
+      currentIndex = 0;
+      multiDraft.clear();
+      peekedIds.clear();
+      renderCurrentQuestion();
+      showToast(`⚡ 已开启高频错题专刷（共 ${picked.length} 题）！`);
+    });
+    $("btnCopyMistakes").addEventListener("click", async () => {
+      const items = getFrequentMistakes();
+      if (!items.length) {
+        showToast("目前还没有错题可复制");
+        return;
+      }
+      const lines = items.slice(0, 50).map((it, i) => {
+        const ansDetail = formatCorrectAnswerText(it.q);
+        const noteStr = state.notes[it.q.id] ? `\n   笔记：${state.notes[it.q.id]}` : "";
+        return `${i + 1}. [${TYPE_LABELS[it.q.type]} #${it.q.num} · 错${it.wrongCount}次] ${it.q.question}\n   答案：${ansDetail}\n   解析：${it.q.explanation || "无"}${noteStr}`;
+      });
+      const text = `【实验动物学高频错题速记（前 ${Math.min(50, items.length)} 题）】\n\n` + lines.join("\n\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast("已复制高频错题速记文本，可直接粘贴到备忘录！");
+      } catch {
+        prompt("请手动复制下方速记文本：", text.slice(0, 2000));
+      }
+    });
     $("btnSearch").addEventListener("click", () => {
       openModal("searchModal");
       setTimeout(() => $("searchInput").focus(), 50);
