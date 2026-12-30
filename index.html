@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#2563eb" />
+  <meta name="theme-color" content="#0f766e" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-title" content="实验动物刷题" />
   <title>实验动物学题库 · 智能刷题系统</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧬</text></svg>" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=5" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -54,6 +54,9 @@
           <button class="seg-btn" data-mode="recite">背题</button>
           <button class="seg-btn" data-mode="random">随机</button>
         </div>
+        <select class="topic-select" id="topicFilter" title="按知识点专题筛选">
+          <option value="all">📚 全部专题</option>
+        </select>
         <button class="pill-btn filter-toggle" id="btnOnlyUnanswered" title="只刷当前题型中未做过的题目">☐ 只看未做</button>
         <button class="pill-btn" id="btnSheet" title="打开答题卡">📋 答题卡</button>
       </div>
@@ -110,6 +113,8 @@
         <div class="q-header">
           <div class="q-tags">
             <span class="q-type-tag" id="qTypeTag">判断题</span>
+            <span class="q-topic-tag hidden" id="qTopicTag"></span>
+            <span class="q-streak-tag hidden" id="qStreakTag"></span>
             <span class="q-num" id="qNum">第 1 题</span>
             <span class="q-orig-num" id="qOrigNum">原题号 #1</span>
           </div>
@@ -140,6 +145,13 @@
             <div class="explanation-title">💡 题目解析</div>
             <p class="explanation-text" id="explanationText"></p>
           </div>
+          <div class="similar-block hidden" id="similarBlock">
+            <button class="similar-toggle" id="btnToggleSimilar" type="button">
+              <span>🔀 相似易混题对照（<span id="similarCount">0</span> 题）</span>
+              <span class="similar-arrow" id="similarArrow">▾</span>
+            </button>
+            <div class="similar-list hidden" id="similarList"></div>
+          </div>
           <div class="user-note-block">
             <div class="user-note-header">
               <span>📌 我的笔记</span>
@@ -169,6 +181,13 @@
         <kbd>S</kbd> 收藏
       </div>
     </main>
+
+    <!-- Mobile Fixed Bottom Navigation Bar -->
+    <nav class="mobile-bottom-bar" id="mobileBottomBar" aria-label="移动端切题导航">
+      <button class="btn btn-secondary btn-sm" id="btnMobilePrev">← 上一题</button>
+      <button class="btn btn-ghost btn-sm" id="btnMobileSheet">📋 答题卡</button>
+      <button class="btn btn-primary btn-sm" id="btnMobileNext">下一题 →</button>
+    </nav>
   </div>
 
   <!-- Answer Sheet Modal -->
@@ -214,15 +233,34 @@
         <div class="stats-grid" id="statsGrid"></div>
 
         <div class="settings-section">
+          <h4>📚 各专题掌握度与薄弱项</h4>
+          <p class="muted-text" style="margin-bottom:8px;">按正确率从低到高排序，点击右侧按钮可直接专刷该专题。</p>
+          <div class="topic-stats-list" id="topicStatsList"></div>
+        </div>
+
+        <div class="settings-section">
           <h4>刷题设置</h4>
+          <div class="toggle-row">
+            <span>题目字号大小</span>
+            <div class="segmented" id="fontSizeSwitch">
+              <button class="seg-btn" type="button" data-fsize="sm">小</button>
+              <button class="seg-btn active" type="button" data-fsize="md">标准</button>
+              <button class="seg-btn" type="button" data-fsize="lg">大</button>
+            </div>
+          </div>
           <label class="toggle-row">
             <span>答对后自动跳到下一题（0.6秒）</span>
             <input type="checkbox" id="optAutoNext" />
           </label>
-          <label class="toggle-row">
-            <span>错题本中答对后自动移出</span>
-            <input type="checkbox" id="optAutoRemoveWrong" />
-          </label>
+          <div class="toggle-row">
+            <span>错题本防蒙对（连续答对自动移出）</span>
+            <select id="optWrongRemoveStreak" class="inline-select">
+              <option value="0">不自动移出</option>
+              <option value="1">答对 1 次移出</option>
+              <option value="2">连续答对 2 次（推荐）</option>
+              <option value="3">连续答对 3 次移出</option>
+            </select>
+          </div>
         </div>
 
         <div class="settings-section">
@@ -517,7 +555,7 @@
   <div id="toast" class="toast hidden"></div>
 
   <!-- Question Bank Data (Loaded via script tag so it works offline via file://) -->
-  <script src="data/questions.js?v=2"></script>
-  <script src="app.js?v=7"></script>
+  <script src="data/questions.js?v=3"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

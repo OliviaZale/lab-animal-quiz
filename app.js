@@ -17,26 +17,96 @@
   }));
 
   const QUESTION_MAP = new Map(ALL_QUESTIONS.map((q) => [q.id, q]));
+  const ALL_TOPICS = Array.from(
+    new Set(ALL_QUESTIONS.map((q) => q.topic).filter(Boolean))
+  );
+
+  // Similar question finder (lazy-cached bigram index)
+  const SIMILAR_CACHE = new Map();
+  function normalizeStem(str) {
+    return String(str || "")
+      .toLowerCase()
+      .replace(/[\s\p{P}\p{S}_（）()【】\[\]《》“”‘’""''。，、；：？！,.!?;:\-—~·]+/gu, "");
+  }
+  const QUESTION_NORM_INDEX = ALL_QUESTIONS.map((q) => {
+    const norm = normalizeStem(q.question);
+    const bigrams = new Set();
+    for (let i = 0; i < norm.length - 1; i++) {
+      bigrams.add(norm.slice(i, i + 2));
+    }
+    return { q, norm, bigrams };
+  });
+
+  function findSimilarQuestions(targetQ, maxCount = 3) {
+    if (!targetQ) return [];
+    if (SIMILAR_CACHE.has(targetQ.id)) return SIMILAR_CACHE.get(targetQ.id);
+    const targetNorm = normalizeStem(targetQ.question);
+    if (targetNorm.length < 4) {
+      SIMILAR_CACHE.set(targetQ.id, []);
+      return [];
+    }
+    const targetBigrams = new Set();
+    for (let i = 0; i < targetNorm.length - 1; i++) {
+      targetBigrams.add(targetNorm.slice(i, i + 2));
+    }
+
+    const scored = [];
+    for (const item of QUESTION_NORM_INDEX) {
+      if (item.q.id === targetQ.id) continue;
+      if (item.bigrams.size === 0) continue;
+      let inter = 0;
+      targetBigrams.forEach((bg) => {
+        if (item.bigrams.has(bg)) inter++;
+      });
+      if (inter < 3) continue;
+      const union = targetBigrams.size + item.bigrams.size - inter;
+      let sim = union > 0 ? inter / union : 0;
+      if (item.q.type === targetQ.type) sim += 0.04;
+      if (item.q.topic && item.q.topic === targetQ.topic) sim += 0.04;
+      if (sim >= 0.48) {
+        scored.push({ q: item.q, sim });
+      }
+    }
+    scored.sort((a, b) => b.sim - a.sim);
+    const result = scored.slice(0, maxCount).map((s) => s.q);
+    SIMILAR_CACHE.set(targetQ.id, result);
+    return result;
+  }
 
   // Default persisted state
   function createDefaultState() {
     return {
       records: {}, // id -> { selected, isCorrect, wrongCount, updatedAt }
       wrongBook: [], // array of question ids
+      wrongStreaks: {}, // id -> consecutive correct count in wrongBook
       stars: [], // array of question ids
       notes: {}, // id -> string
       lastCat: "all",
+      lastTopic: "all",
       lastMode: "practice",
       positions: {}, // cat -> index
       settings: {
         theme: "light",
+        fontSize: "md", // sm | md | lg
         autoNext: false,
         autoRemoveWrong: true,
+        wrongRemoveStreak: 2, // 0 = off, 1/2/3 = consecutive correct times to remove
         onlyUnanswered: false,
       },
       examHistory: [],
       updatedAt: 0,
     };
+  }
+
+  function migrateSettings(rawSettings) {
+    const def = createDefaultState().settings;
+    const s = { ...def, ...(rawSettings || {}) };
+    if (rawSettings && rawSettings.wrongRemoveStreak === undefined) {
+      s.wrongRemoveStreak = rawSettings.autoRemoveWrong === false ? 0 : 2;
+    }
+    s.wrongRemoveStreak = Math.max(0, Math.min(3, Number(s.wrongRemoveStreak) || 0));
+    if (!["sm", "md", "lg"].includes(s.fontSize)) s.fontSize = "md";
+    return s;
   }
 
   function loadState() {
@@ -47,10 +117,8 @@
       return {
         ...createDefaultState(),
         ...parsed,
-        settings: {
-          ...createDefaultState().settings,
-          ...(parsed.settings || {}),
-        },
+        wrongStreaks: parsed.wrongStreaks && typeof parsed.wrongStreaks === "object" ? parsed.wrongStreaks : {},
+        settings: migrateSettings(parsed.settings),
       };
     } catch (e) {
       console.warn("Failed to load state:", e);
@@ -176,13 +244,26 @@
       ...obj,
       records: obj.records && typeof obj.records === "object" ? obj.records : {},
       wrongBook: Array.isArray(obj.wrongBook) ? obj.wrongBook : [],
+      wrongStreaks: obj.wrongStreaks && typeof obj.wrongStreaks === "object" ? obj.wrongStreaks : {},
       stars: Array.isArray(obj.stars) ? obj.stars : [],
       notes: obj.notes && typeof obj.notes === "object" ? obj.notes : {},
       positions: obj.positions && typeof obj.positions === "object" ? obj.positions : {},
       examHistory: Array.isArray(obj.examHistory) ? obj.examHistory : [],
-      settings: { ...def.settings, ...(obj.settings || {}) },
+      settings: migrateSettings(obj.settings),
       updatedAt: Number(obj.updatedAt) || 0,
     };
+  }
+
+  function mergeUniqueIds(primaryArr, secondaryArr) {
+    const seen = new Set();
+    const out = [];
+    for (const id of [...(primaryArr || []), ...(secondaryArr || [])]) {
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
   }
 
   function mergeStates(localRaw, remoteRaw) {
@@ -214,6 +295,20 @@
       }
     }
 
+    // Merge wrongStreaks (keep max streak per question)
+    const mergedStreaks = { ...local.wrongStreaks };
+    for (const [id, val] of Object.entries(remote.wrongStreaks)) {
+      mergedStreaks[id] = Math.max(Number(mergedStreaks[id]) || 0, Number(val) || 0);
+    }
+
+    // Merge stars & wrongBook via deduplicated union (never lose items added on another device)
+    const mergedStars = remoteNewer
+      ? mergeUniqueIds(remote.stars, local.stars)
+      : mergeUniqueIds(local.stars, remote.stars);
+    const mergedWrongBook = remoteNewer
+      ? mergeUniqueIds(remote.wrongBook, local.wrongBook)
+      : mergeUniqueIds(local.wrongBook, remote.wrongBook);
+
     // Merge examHistory deduplicated by date
     const histMap = new Map();
     [...local.examHistory, ...remote.examHistory].forEach((h) => {
@@ -227,6 +322,9 @@
     return {
       ...primary,
       records: mergedRecords,
+      wrongBook: mergedWrongBook,
+      wrongStreaks: mergedStreaks,
+      stars: mergedStars,
       notes: mergedNotes,
       examHistory: mergedHistory,
       updatedAt: Math.max(local.updatedAt, remote.updatedAt, Date.now()),
@@ -335,8 +433,10 @@
 
   function applyLoadedStateToUI(jumpToSaved = false) {
     applyTheme();
+    applyFontSize();
     if (jumpToSaved) {
       currentCat = state.lastCat || "all";
+      currentTopic = state.lastTopic || "all";
       currentMode = state.lastMode || "practice";
       document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === currentMode);
@@ -480,6 +580,7 @@
 
   // Runtime UI state
   let currentCat = state.lastCat || "all";
+  let currentTopic = state.lastTopic || "all";
   let currentMode = state.lastMode || "practice"; // practice | recite | random
   let currentList = [];
   let currentIndex = 0;
@@ -510,11 +611,19 @@
     toastTimer = setTimeout(() => el.classList.add("hidden"), 2200);
   }
 
-  // Theme
+  // Theme & Font Size
   function applyTheme() {
     const isDark = state.settings.theme === "dark";
     document.documentElement.setAttribute("data-theme", isDark ? "dark" : "light");
     $("btnTheme").textContent = isDark ? "☀️" : "🌙";
+  }
+
+  function applyFontSize() {
+    const size = state.settings.fontSize || "md";
+    document.documentElement.setAttribute("data-fontsize", size);
+    document.querySelectorAll("#fontSizeSwitch .seg-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.fsize === size);
+    });
   }
 
   // Shuffle helper (Fisher-Yates)
@@ -527,8 +636,8 @@
     return a;
   }
 
-  // Build question list for active category
-  function getQuestionsByCategory(cat) {
+  // Build question list for active category & topic
+  function getQuestionsByCategory(cat, ignoreTopic = false) {
     let list;
     switch (cat) {
       case "tf":
@@ -541,20 +650,44 @@
         list = ALL_QUESTIONS.filter((q) => q.type === "multi");
         break;
       case "wrong":
-        return state.wrongBook.map((id) => QUESTION_MAP.get(id)).filter(Boolean);
+        list = state.wrongBook.map((id) => QUESTION_MAP.get(id)).filter(Boolean);
+        break;
       case "star":
         list = state.stars.map((id) => QUESTION_MAP.get(id)).filter(Boolean);
         break;
       case "unanswered":
-        return ALL_QUESTIONS.filter((q) => !state.records[q.id]);
+        list = ALL_QUESTIONS.filter((q) => !state.records[q.id]);
+        break;
       default:
         list = ALL_QUESTIONS.slice();
         break;
     }
-    if (state.settings.onlyUnanswered) {
-      return list.filter((q) => !state.records[q.id]);
+    if (state.settings.onlyUnanswered && cat !== "wrong" && cat !== "unanswered") {
+      list = list.filter((q) => !state.records[q.id]);
+    }
+    if (!ignoreTopic && currentTopic && currentTopic !== "all") {
+      list = list.filter((q) => q.topic === currentTopic);
     }
     return list;
+  }
+
+  function updateTopicFilterOptions() {
+    const sel = $("topicFilter");
+    if (!sel) return;
+    const baseList = getQuestionsByCategory(currentCat, true);
+    const countMap = {};
+    baseList.forEach((q) => {
+      if (q.topic) countMap[q.topic] = (countMap[q.topic] || 0) + 1;
+    });
+    const prevVal = currentTopic || "all";
+    sel.innerHTML = `<option value="all">📚 全部专题 (${baseList.length})</option>`;
+    ALL_TOPICS.forEach((t) => {
+      const opt = document.createElement("option");
+      opt.value = t;
+      opt.textContent = `${t} (${countMap[t] || 0})`;
+      sel.appendChild(opt);
+    });
+    sel.value = ALL_TOPICS.includes(prevVal) ? prevVal : "all";
   }
 
   function updateOnlyUnansweredUI() {
@@ -595,9 +728,9 @@
   }
 
   function getPosKey(cat) {
-    return state.settings.onlyUnanswered && cat !== "wrong" && cat !== "unanswered"
-      ? `${cat}_unanswered`
-      : cat;
+    const topicPart = currentTopic && currentTopic !== "all" ? `_${currentTopic}` : "";
+    const unPart = state.settings.onlyUnanswered && cat !== "wrong" && cat !== "unanswered" ? "_unanswered" : "";
+    return `${cat}${topicPart}${unPart}`;
   }
 
   function resolveInitialIndex(list, cat, resetPos) {
@@ -643,6 +776,7 @@
       btn.classList.toggle("active", btn.dataset.cat === cat);
     });
     updateOnlyUnansweredUI();
+    updateTopicFilterOptions();
 
     renderCurrentQuestion({ persist });
   }
@@ -768,6 +902,25 @@
     const typeTag = $("qTypeTag");
     typeTag.textContent = TYPE_LABELS[q.type] || q.type;
     typeTag.className = `q-type-tag type-${q.type}`;
+
+    const topicTag = $("qTopicTag");
+    if (q.topic) {
+      topicTag.textContent = q.topic;
+      topicTag.classList.remove("hidden");
+    } else {
+      topicTag.classList.add("hidden");
+    }
+
+    const streakTag = $("qStreakTag");
+    const targetStreak = state.settings.wrongRemoveStreak || 0;
+    if (!mockExam && state.wrongBook.includes(q.id) && targetStreak > 1) {
+      const curStreak = state.wrongStreaks[q.id] || 0;
+      streakTag.textContent = `连对 ${curStreak}/${targetStreak}`;
+      streakTag.classList.remove("hidden");
+    } else {
+      streakTag.classList.add("hidden");
+    }
+
     $("qNum").textContent = `第 ${currentIndex + 1} / ${list.length} 题`;
     $("qOrigNum").textContent = `原题号 #${q.num}`;
 
@@ -877,6 +1030,33 @@
       $("feedbackAnswer").textContent = `正确答案：${q.answer}`;
       $("explanationText").textContent = q.explanation || "暂无解析";
 
+      // Similar confusable questions
+      const similarBox = $("similarBlock");
+      const similarListEl = $("similarList");
+      const similarItems = mockExam ? [] : findSimilarQuestions(q, 3);
+      if (similarItems.length > 0) {
+        similarBox.classList.remove("hidden");
+        $("similarCount").textContent = similarItems.length;
+        similarListEl.classList.add("hidden");
+        $("similarArrow").textContent = "▾";
+        similarListEl.innerHTML = similarItems
+          .map(
+            (sq) => `
+          <div class="similar-item">
+            <div class="similar-item-head">
+              <span>${TYPE_LABELS[sq.type]} #${sq.num}${sq.topic ? ` · ${escapeHtml(sq.topic)}` : ""}</span>
+            </div>
+            <div class="similar-item-stem">${escapeHtml(sq.question)}</div>
+            <div class="similar-item-ans">✅ 答案：${escapeHtml(formatCorrectAnswerText(sq))}</div>
+            <div class="similar-item-exp">💡 ${escapeHtml(sq.explanation || "暂无解析")}</div>
+          </div>`
+          )
+          .join("");
+      } else {
+        similarBox.classList.add("hidden");
+        similarListEl.innerHTML = "";
+      }
+
       // User note
       $("userNoteInput").value = state.notes[q.id] || "";
       $("noteSavedTip").textContent = "";
@@ -884,9 +1064,13 @@
       fbBox.classList.add("hidden");
     }
 
-    // Footer buttons
-    $("btnPrev").disabled = currentIndex === 0;
-    $("btnNext").disabled = currentIndex >= list.length - 1;
+    // Footer buttons (desktop & mobile bottom bar)
+    const isFirst = currentIndex === 0;
+    const isLast = currentIndex >= list.length - 1;
+    $("btnPrev").disabled = isFirst;
+    $("btnNext").disabled = isLast;
+    if ($("btnMobilePrev")) $("btnMobilePrev").disabled = isFirst;
+    if ($("btnMobileNext")) $("btnMobileNext").disabled = isLast;
     $("btnPeek").classList.toggle("hidden", showResult || Boolean(mockExam));
     $("btnRedo").classList.toggle("hidden", !record || Boolean(mockExam));
   }
@@ -948,12 +1132,23 @@
     }
 
     if (!isCorrect) {
+      state.wrongStreaks[q.id] = 0;
       if (!state.wrongBook.includes(q.id)) {
         state.wrongBook.unshift(q.id);
       }
-    } else if (!quickSession && state.settings.autoRemoveWrong && currentCat === "wrong") {
-      state.wrongBook = state.wrongBook.filter((id) => id !== q.id);
-      showToast("答对已自动移出错题本");
+    } else if (state.wrongBook.includes(q.id)) {
+      const targetStreak = state.settings.wrongRemoveStreak || 0;
+      if (targetStreak > 0 && (!quickSession && currentCat === "wrong" || targetStreak === 1 && currentCat === "wrong" || quickSession)) {
+        const nextStreak = (state.wrongStreaks[q.id] || 0) + 1;
+        if (nextStreak >= targetStreak) {
+          state.wrongBook = state.wrongBook.filter((id) => id !== q.id);
+          delete state.wrongStreaks[q.id];
+          showToast(targetStreak > 1 ? `已连续答对 ${targetStreak} 次，自动移出错题本 ✓` : "答对已自动移出错题本 ✓");
+        } else {
+          state.wrongStreaks[q.id] = nextStreak;
+          showToast(`答对啦！错题本连对 ${nextStreak}/${targetStreak}，再对 ${targetStreak - nextStreak} 次自动移出`);
+        }
+      }
     }
 
     multiDraft.clear();
@@ -1075,6 +1270,10 @@
         }
         if (mockExam) exitMockExam(false);
         if (quickSession) exitQuickSession(false, false);
+        state.settings.onlyUnanswered = false;
+        updateOnlyUnansweredUI();
+        currentTopic = "all";
+        state.lastTopic = "all";
         currentCat = "all";
         currentMode = currentMode === "random" ? "practice" : currentMode;
         currentList = ALL_QUESTIONS.slice();
@@ -1085,6 +1284,7 @@
         document.querySelectorAll("#modeSwitch .seg-btn").forEach((b) =>
           b.classList.toggle("active", b.dataset.mode === currentMode)
         );
+        updateTopicFilterOptions();
         renderCurrentQuestion();
       });
       frag.appendChild(div);
@@ -1133,8 +1333,57 @@
       </div>
     `;
 
+    // Topic mastery & weak points
+    const topicRows = ALL_TOPICS.map((t) => {
+      const qs = ALL_QUESTIONS.filter((q) => q.topic === t);
+      const d = qs.filter((q) => state.records[q.id]).length;
+      const c = qs.filter((q) => state.records[q.id]?.isCorrect).length;
+      const accNum = d ? Math.round((c / d) * 100) : null;
+      return { topic: t, total: qs.length, done: d, correct: c, accNum };
+    });
+    // Sort weakest first (answered with lowest accuracy first, then unanswered)
+    topicRows.sort((a, b) => {
+      if (a.accNum === null && b.accNum === null) return b.total - a.total;
+      if (a.accNum === null) return 1;
+      if (b.accNum === null) return -1;
+      return a.accNum - b.accNum;
+    });
+
+    const topicListEl = $("topicStatsList");
+    topicListEl.innerHTML = "";
+    const tFrag = document.createDocumentFragment();
+    topicRows.forEach((r) => {
+      const pct = r.total ? Math.round((r.done / r.total) * 100) : 0;
+      const accCls = r.accNum === null ? "" : (r.accNum < 70 ? "is-weak" : (r.accNum < 85 ? "is-mid" : "is-good"));
+      const row = document.createElement("div");
+      row.className = "topic-stat-row";
+      row.innerHTML = `
+        <div class="topic-stat-top">
+          <span class="topic-stat-name">${escapeHtml(r.topic)}</span>
+          <div class="topic-stat-meta">
+            <span>已做 ${r.done}/${r.total}</span>
+            <span class="topic-stat-acc ${accCls}">正确率 ${r.accNum === null ? "--" : r.accNum + "%"}</span>
+            <button class="btn btn-secondary btn-sm js-drill-topic" style="padding:3px 8px;font-size:11.5px;">专刷</button>
+          </div>
+        </div>
+        <div class="topic-bar-track"><div class="topic-bar-fill" style="width:${pct}%"></div></div>
+      `;
+      row.querySelector(".js-drill-topic").addEventListener("click", () => {
+        closeModal("statsModal");
+        if (mockExam) exitMockExam(false);
+        if (quickSession) exitQuickSession(false, false);
+        currentTopic = r.topic;
+        state.lastTopic = r.topic;
+        switchCategory("all", true);
+        showToast(`已切换至专题：${r.topic}`);
+      });
+      tFrag.appendChild(row);
+    });
+    topicListEl.appendChild(tFrag);
+
+    applyFontSize();
     $("optAutoNext").checked = Boolean(state.settings.autoNext);
-    $("optAutoRemoveWrong").checked = Boolean(state.settings.autoRemoveWrong);
+    $("optWrongRemoveStreak").value = String(state.settings.wrongRemoveStreak ?? 2);
     openModal("statsModal");
   }
 
@@ -1235,11 +1484,23 @@
     mockExam.finished = true;
 
     let correct = 0;
+    const nowTs = Date.now();
     mockExam.questions.forEach((q) => {
       const ans = mockExam.answers[q.id];
+      if (ans) {
+        const prev = state.records[q.id];
+        const wrongCount = (prev ? prev.wrongCount || 0 : 0) + (ans.isCorrect ? 0 : 1);
+        state.records[q.id] = {
+          selected: ans.selected,
+          isCorrect: ans.isCorrect,
+          wrongCount,
+          updatedAt: nowTs,
+        };
+      }
       if (ans && ans.isCorrect) {
         correct++;
       } else {
+        state.wrongStreaks[q.id] = 0;
         if (!state.wrongBook.includes(q.id)) {
           state.wrongBook.unshift(q.id);
         }
@@ -1513,6 +1774,8 @@
         if (quickSession) exitQuickSession(false, false);
         state.settings.onlyUnanswered = false;
         updateOnlyUnansweredUI();
+        currentTopic = "all";
+        state.lastTopic = "all";
         currentCat = "all";
         currentMode = currentMode === "random" ? "practice" : currentMode;
         currentList = ALL_QUESTIONS.slice();
@@ -1523,6 +1786,7 @@
         document.querySelectorAll("#modeSwitch .seg-btn").forEach((b) =>
           b.classList.toggle("active", b.dataset.mode === currentMode)
         );
+        updateTopicFilterOptions();
         renderCurrentQuestion({ persist: false });
       });
       frag.appendChild(card);
@@ -1581,6 +1845,20 @@
       if (btn) switchMode(btn.dataset.mode);
     });
 
+    // Topic filter
+    $("topicFilter").addEventListener("change", (e) => {
+      if (mockExam && !mockExam.finished) {
+        showToast("模拟考试期间无法切换专题");
+        e.target.value = currentTopic;
+        return;
+      }
+      currentTopic = e.target.value || "all";
+      state.lastTopic = currentTopic;
+      saveState();
+      switchCategory(currentCat, true);
+      if (currentTopic !== "all") showToast(`已筛选专题：${currentTopic}`);
+    });
+
     // Only unanswered filter toggle
     $("btnOnlyUnanswered").addEventListener("click", () => {
       if (mockExam && !mockExam.finished) {
@@ -1598,14 +1876,62 @@
       showToast(state.settings.onlyUnanswered ? "已开启：只看当前题型的未做题目" : "已关闭：显示当前题型的全部题目");
     });
 
-    // Navigation
+    // Navigation (desktop + mobile bottom bar)
     $("btnPrev").addEventListener("click", goPrev);
     $("btnNext").addEventListener("click", goNext);
+    $("btnMobilePrev").addEventListener("click", goPrev);
+    $("btnMobileNext").addEventListener("click", goNext);
+    $("btnMobileSheet").addEventListener("click", openSheetModal);
     $("btnBackAll").addEventListener("click", () => {
       state.settings.onlyUnanswered = false;
+      currentTopic = "all";
+      state.lastTopic = "all";
       updateOnlyUnansweredUI();
       switchCategory("all");
     });
+
+    // Similar questions collapsible toggle
+    $("btnToggleSimilar").addEventListener("click", () => {
+      const listEl = $("similarList");
+      const isHidden = listEl.classList.toggle("hidden");
+      $("similarArrow").textContent = isHidden ? "▾" : "▴";
+    });
+
+    // Mobile swipe gestures on question card (left = next, right = prev)
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchStartTime = 0;
+    let touchIgnore = false;
+    $("questionCard").addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1) {
+          touchIgnore = true;
+          return;
+        }
+        const tag = (e.target && e.target.tagName) || "";
+        touchIgnore = tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT";
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+        touchStartTime = Date.now();
+      },
+      { passive: true }
+    );
+    $("questionCard").addEventListener(
+      "touchend",
+      (e) => {
+        if (touchIgnore || !e.changedTouches || e.changedTouches.length !== 1) return;
+        const dt = Date.now() - touchStartTime;
+        if (dt > 600) return;
+        const dx = e.changedTouches[0].clientX - touchStartX;
+        const dy = e.changedTouches[0].clientY - touchStartY;
+        if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.6) {
+          if (dx < 0) goNext();
+          else goPrev();
+        }
+      },
+      { passive: true }
+    );
 
     // Multi-choice confirm
     $("btnConfirmMulti").addEventListener("click", () => {
@@ -1655,12 +1981,13 @@
     });
 
     $("btnRemoveWrong").addEventListener("click", () => {
-      const q = currentList[currentIndex];
+      const q = getActiveList()[currentIndex];
       if (!q) return;
       state.wrongBook = state.wrongBook.filter((id) => id !== q.id);
+      delete state.wrongStreaks[q.id];
       saveState();
       showToast("已从错题本移除");
-      if (currentCat === "wrong") {
+      if (!quickSession && currentCat === "wrong") {
         currentList = getQuestionsByCategory("wrong");
         currentIndex = Math.min(currentIndex, Math.max(0, currentList.length - 1));
       }
@@ -1863,13 +2190,23 @@
     });
 
     // Settings toggles
+    $("fontSizeSwitch").addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn || !btn.dataset.fsize) return;
+      state.settings.fontSize = btn.dataset.fsize;
+      saveState();
+      applyFontSize();
+    });
     $("optAutoNext").addEventListener("change", (e) => {
       state.settings.autoNext = e.target.checked;
       saveState();
     });
-    $("optAutoRemoveWrong").addEventListener("change", (e) => {
-      state.settings.autoRemoveWrong = e.target.checked;
+    $("optWrongRemoveStreak").addEventListener("change", (e) => {
+      const val = Math.max(0, Math.min(3, parseInt(e.target.value, 10) || 0));
+      state.settings.wrongRemoveStreak = val;
+      state.settings.autoRemoveWrong = val > 0;
       saveState();
+      renderCurrentQuestion({ persist: false });
     });
 
     // Export / Import JSON
@@ -1894,14 +2231,12 @@
           if (!imported || typeof imported !== "object" || !imported.records) {
             throw new Error("无效的进度文件");
           }
-          state = {
-            ...createDefaultState(),
-            ...imported,
-            settings: { ...createDefaultState().settings, ...(imported.settings || {}) },
-          };
+          state = normalizeState(imported);
           saveState();
           applyTheme();
+          applyFontSize();
           closeModal("statsModal");
+          currentTopic = state.lastTopic || "all";
           switchCategory(state.lastCat || "all");
           showToast("进度导入成功！");
         } catch (err) {
@@ -2000,6 +2335,7 @@
   // Init
   const importedFromLink = tryImportSyncFromHash();
   applyTheme();
+  applyFontSize();
   bindEvents();
   updateSyncIndicator();
   document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
