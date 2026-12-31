@@ -9,7 +9,7 @@
   <title>实验动物学题库 · 智能刷题系统</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧬</text></svg>" />
-  <link rel="stylesheet" href="styles.css?v=5" />
+  <link rel="stylesheet" href="styles.css?v=6" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -59,6 +59,7 @@
         </select>
         <button class="pill-btn filter-toggle" id="btnOnlyUnanswered" title="只刷当前题型中未做过的题目">☐ 只看未做</button>
         <button class="pill-btn" id="btnSheet" title="打开答题卡">📋 答题卡</button>
+        <button class="pill-btn" id="btnRedoSheet" title="一键重刷当前答题卡所有题目（保留错题次数与连对记录）">↻ 重刷本组</button>
       </div>
     </section>
 
@@ -198,10 +199,13 @@
         <button class="close-btn" data-close="sheetModal">✕</button>
       </div>
       <div class="sheet-legend">
-        <span><i class="dot dot-unanswered"></i>未做</span>
-        <span><i class="dot dot-correct"></i>做对</span>
-        <span><i class="dot dot-wrong"></i>做错</span>
-        <span><i class="dot dot-current"></i>当前</span>
+        <div class="sheet-legend-dots">
+          <span><i class="dot dot-unanswered"></i>未做</span>
+          <span><i class="dot dot-correct"></i>做对</span>
+          <span><i class="dot dot-wrong"></i>做错</span>
+          <span><i class="dot dot-current"></i>当前</span>
+        </div>
+        <button class="btn btn-secondary btn-sm sheet-redo-btn" id="btnResetSheet" type="button" title="一键重刷当前答题卡所有题目（保留错题次数与连对记录）">↻ 一键重刷当前答题卡</button>
       </div>
       <div class="modal-body sheet-grid" id="sheetGrid"></div>
     </div>
@@ -556,6 +560,6 @@
 
   <!-- Question Bank Data (Loaded via script tag so it works offline via file://) -->
   <script src="data/questions.js?v=3"></script>
-  <script src="app.js?v=8"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>

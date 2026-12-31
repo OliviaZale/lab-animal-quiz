@@ -578,6 +578,25 @@
     }
   }
 
+  const REDO_STORAGE_KEY = "lab_animal_quiz_redo_ids_v1";
+  function loadRedoIds() {
+    try {
+      const raw = localStorage.getItem(REDO_STORAGE_KEY);
+      if (!raw) return new Set();
+      const arr = JSON.parse(raw);
+      return new Set(Array.isArray(arr) ? arr : []);
+    } catch {
+      return new Set();
+    }
+  }
+  let redoIds = loadRedoIds();
+  function saveRedoIds() {
+    try {
+      if (redoIds.size === 0) localStorage.removeItem(REDO_STORAGE_KEY);
+      else localStorage.setItem(REDO_STORAGE_KEY, JSON.stringify(Array.from(redoIds)));
+    } catch {}
+  }
+
   // Runtime UI state
   let currentCat = state.lastCat || "all";
   let currentTopic = state.lastTopic || "all";
@@ -596,6 +615,12 @@
     if (mockExam) return mockExam.questions;
     if (quickSession) return quickSession.questions;
     return currentList;
+  }
+
+  function getDisplayedRecord(qId) {
+    if (mockExam) return mockExam.answers[qId];
+    if (quickSession) return quickSession.answers[qId];
+    return redoIds.has(qId) ? null : state.records[qId];
   }
 
   // DOM helpers
@@ -846,7 +871,7 @@
     let answeredInCat = 0;
     let correctInCat = 0;
     for (const q of currentList) {
-      const rec = state.records[q.id];
+      const rec = getDisplayedRecord(q.id);
       if (rec) {
         answeredInCat++;
         if (rec.isCorrect) correctInCat++;
@@ -937,9 +962,7 @@
     $("qStem").textContent = q.question;
 
     // Determine if answered / revealed
-    const record = mockExam
-      ? mockExam.answers[q.id]
-      : (quickSession ? quickSession.answers[q.id] : state.records[q.id]);
+    const record = getDisplayedRecord(q.id);
     const isRecite = !mockExam && !quickSession && currentMode === "recite";
     const isPeeked = !mockExam && peekedIds.has(q.id);
     const showResult = mockExam ? mockExam.finished : (Boolean(record) || isRecite || isPeeked);
@@ -1120,6 +1143,9 @@
 
     const prev = state.records[q.id];
     const wrongCount = (prev ? prev.wrongCount || 0 : 0) + (isCorrect ? 0 : 1);
+    if (redoIds.delete(q.id)) {
+      saveRedoIds();
+    }
     state.records[q.id] = {
       selected: normalized,
       isCorrect,
@@ -1183,9 +1209,85 @@
   }
 
   // Answer Sheet Modal
+  function redoCurrentSheet(fromModal = false) {
+    const list = getActiveList();
+    if (!list.length) {
+      showToast("当前答题卡暂无题目");
+      return;
+    }
+    if (mockExam && !mockExam.finished) {
+      showToast("模拟考试进行中，交卷后再重刷或先退出考试");
+      return;
+    }
+    if (mockExam && mockExam.finished) {
+      if (!confirm(`确定重新作答这套模拟试卷（共 ${list.length} 题）吗？`)) return;
+      clearInterval(mockExam.timerId);
+      mockExam.answers = {};
+      mockExam.finished = false;
+      mockExam.score = 0;
+      mockExam.startTime = Date.now();
+      $("btnSubmitMock").classList.remove("hidden");
+      const tick = () => {
+        if (!mockExam || mockExam.finished) return;
+        const elapsed = Math.floor((Date.now() - mockExam.startTime) / 1000);
+        const remain = Math.max(0, mockExam.durationSec - elapsed);
+        const m = String(Math.floor(remain / 60)).padStart(2, "0");
+        const s = String(remain % 60).padStart(2, "0");
+        $("examTimer").textContent = `⏱ ${m}:${s}`;
+        if (remain <= 0) submitMockExam(true);
+      };
+      tick();
+      mockExam.timerId = setInterval(tick, 1000);
+      currentIndex = 0;
+      multiDraft.clear();
+      if (fromModal) closeModal("sheetModal");
+      renderCurrentQuestion();
+      showToast(`↻ 已重置本套模拟卷（共 ${list.length} 题），从第 1 题开始！`);
+      return;
+    }
+
+    if (quickSession) {
+      if (!confirm(`确定重刷本轮随机快刷（共 ${list.length} 题）吗？`)) return;
+      quickSession.answers = {};
+      list.forEach((q) => peekedIds.delete(q.id));
+      currentIndex = 0;
+      multiDraft.clear();
+      if (fromModal) closeModal("sheetModal");
+      renderCurrentQuestion();
+      showToast(`↻ 已重刷本轮快刷（共 ${list.length} 题），从第 1 题开始！`);
+      return;
+    }
+
+    if (!confirm(`确定一键重刷当前答题卡的 ${list.length} 道题吗？\n（仅清空本轮作答状态以便重新作答，会保留历史错题次数、收藏与连对进度）`)) {
+      return;
+    }
+    list.forEach((q) => {
+      redoIds.add(q.id);
+      peekedIds.delete(q.id);
+    });
+    saveRedoIds();
+    currentIndex = 0;
+    multiDraft.clear();
+    if (currentMode === "recite") {
+      currentMode = "practice";
+      state.lastMode = "practice";
+      document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.mode === "practice");
+      });
+      saveState();
+    }
+    if (fromModal) closeModal("sheetModal");
+    renderCurrentQuestion();
+    showToast(`↻ 已开启当前答题卡重刷（共 ${list.length} 题），从第 1 题开始！`);
+  }
+
   function openSheetModal() {
     const list = getActiveList();
     $("sheetSub").textContent = `共 ${list.length} 题`;
+    const resetSheetBtn = $("btnResetSheet");
+    if (resetSheetBtn) {
+      resetSheetBtn.classList.toggle("hidden", list.length === 0 || Boolean(mockExam && !mockExam.finished));
+    }
     const grid = $("sheetGrid");
     grid.innerHTML = "";
 
@@ -1205,13 +1307,8 @@
             btn.classList.add("is-answered");
           }
         }
-      } else if (quickSession) {
-        const ans = quickSession.answers[q.id];
-        if (ans) {
-          btn.classList.add(ans.isCorrect ? "is-correct" : "is-wrong");
-        }
       } else {
-        const rec = state.records[q.id];
+        const rec = getDisplayedRecord(q.id);
         if (rec) {
           btn.classList.add(rec.isCorrect ? "is-correct" : "is-wrong");
         }
@@ -1955,8 +2052,8 @@
       if (quickSession) {
         delete quickSession.answers[q.id];
       } else {
-        delete state.records[q.id];
-        saveState();
+        redoIds.add(q.id);
+        saveRedoIds();
       }
       peekedIds.delete(q.id);
       multiDraft.clear();
@@ -2104,6 +2201,8 @@
     });
 
     $("btnSheet").addEventListener("click", openSheetModal);
+    if ($("btnRedoSheet")) $("btnRedoSheet").addEventListener("click", () => redoCurrentSheet(false));
+    if ($("btnResetSheet")) $("btnResetSheet").addEventListener("click", () => redoCurrentSheet(true));
     $("btnStats").addEventListener("click", openStatsModal);
     $("btnQuick").addEventListener("click", openQuickConfigModal);
     $("btnMock").addEventListener("click", openMockConfigModal);
@@ -2251,7 +2350,11 @@
     $("btnResetCurrent").addEventListener("click", () => {
       if (!confirm("确定清空当前分类下所有题目的作答记录吗？")) return;
       const qs = getQuestionsByCategory(currentCat);
-      qs.forEach((q) => delete state.records[q.id]);
+      qs.forEach((q) => {
+        delete state.records[q.id];
+        redoIds.delete(q.id);
+      });
+      saveRedoIds();
       state.positions[currentCat] = 0;
       saveState({ forcePush: true });
       closeModal("statsModal");
@@ -2262,6 +2365,8 @@
     $("btnResetAll").addEventListener("click", () => {
       if (!confirm("确定清空全部刷题进度、错题本、收藏夹和笔记吗？此操作不可恢复！")) return;
       state = createDefaultState();
+      redoIds.clear();
+      saveRedoIds();
       saveState({ forcePush: true });
       applyTheme();
       closeModal("statsModal");
@@ -2303,9 +2408,7 @@
           goNext();
         }
       } else {
-        const record = mockExam
-          ? mockExam.answers[q.id]
-          : (quickSession ? quickSession.answers[q.id] : state.records[q.id]);
+        const record = getDisplayedRecord(q.id);
         if (record || (!mockExam && !quickSession && currentMode === "recite")) return;
         const k = e.key.toUpperCase();
         if (q.type === "tf") {
