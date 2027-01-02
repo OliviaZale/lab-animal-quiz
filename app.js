@@ -144,22 +144,29 @@
   }
 
   // ================= Cloud Sync Engine =================
+  const AUTO_SYNC_DEBOUNCE_MS = 45000;      // 停止答题 45 秒后攒批同步一次
+  const AUTO_SYNC_MIN_INTERVAL_MS = 60000;  // 自动同步最小间隔 60 秒
+  const AUTO_SYNC_BATCH_THRESHOLD = 15;     // 攒够 15 次有效改动且满最小间隔时自动同步
+  const VISIBILITY_PULL_COOLDOWN_MS = 180000; // 切回页面至少间隔 3 分钟才自动拉取
+
   function loadSyncConfig() {
     try {
       const raw = localStorage.getItem(SYNC_CONFIG_KEY);
-      if (!raw) return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0 };
-      return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0, ...JSON.parse(raw) };
+      if (!raw) return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0, rateLimitedUntil: 0 };
+      return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0, rateLimitedUntil: 0, ...JSON.parse(raw) };
     } catch {
-      return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0 };
+      return { provider: "", token: "", gistId: "", cfCode: "", lastSyncedAt: 0, rateLimitedUntil: 0 };
     }
   }
 
   let syncConfig = loadSyncConfig();
-  let syncStatus = "idle"; // idle | syncing | synced | error
+  let syncStatus = "idle"; // idle | pending | syncing | synced | error
   let syncErrorMsg = "";
   let syncDebounceTimer = null;
   let syncInFlight = false;
   let pendingForcePush = false;
+  let syncDirty = false;
+  let pendingChanges = 0;
 
   function saveSyncConfig() {
     try {
@@ -190,6 +197,9 @@
     } else if (syncStatus === "error") {
       dot.classList.add("is-error");
       label.textContent = "同步异常";
+    } else if (syncDirty) {
+      dot.classList.add("is-syncing");
+      label.textContent = "待同步";
     } else {
       dot.classList.add("is-synced");
       label.textContent = "已同步";
@@ -366,8 +376,19 @@
         const errJson = await res.json();
         if (errJson && errJson.message) detail = errJson.message;
       } catch {}
-      if (res.status === 403 && /rate limit/i.test(detail)) {
-        throw new Error("GitHub 临时请求次数已达上限，本地进度已安全保存，请约 1 小时后再点「立即同步」");
+      if ((res.status === 403 || res.status === 429) && (/rate limit/i.test(detail) || res.status === 429)) {
+        const retryAfterSec = parseInt(res.headers.get("Retry-After") || "0", 10);
+        const resetEpochSec = parseInt(res.headers.get("X-RateLimit-Reset") || "0", 10);
+        let until = Date.now() + 10 * 60 * 1000;
+        if (retryAfterSec > 0) {
+          until = Date.now() + retryAfterSec * 1000;
+        } else if (resetEpochSec * 1000 > Date.now()) {
+          until = resetEpochSec * 1000 + 5000;
+        }
+        syncConfig.rateLimitedUntil = until;
+        saveSyncConfig();
+        const resetTimeStr = new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        throw new Error(`GitHub 临时限流，已自动暂停后台同步（预计 ${resetTimeStr} 后恢复），本地进度不受影响`);
       }
       throw new Error(`GitHub 接口错误：${detail}`);
     }
@@ -476,13 +497,18 @@
     }
   }
 
-  async function runSync(mode = "smart", silent = true) {
+  async function runSync(mode = "smart", silent = true, opts = {}) {
     // mode: "smart" | "pull" | "push"
+    const { isAuto = false } = opts;
     if (!isSyncConfigured()) return false;
+    if (isAuto && syncConfig.rateLimitedUntil && Date.now() < syncConfig.rateLimitedUntil) {
+      return false;
+    }
     if (syncInFlight) {
       if (mode === "push") pendingForcePush = true;
       return false;
     }
+    clearTimeout(syncDebounceTimer);
     syncInFlight = true;
     syncStatus = "syncing";
     syncErrorMsg = "";
@@ -512,7 +538,12 @@
             state = remoteNorm;
             saveState({ triggerSync: false, preserveUpdatedAt: true });
             applyLoadedStateToUI(true);
-          } else if (remoteNorm.updatedAt !== state.updatedAt || remoteCount !== localCount) {
+          } else if (!syncDirty && remoteNorm.updatedAt > state.updatedAt) {
+            // No local unsynced changes: pull remote cleanly without an extra PATCH write
+            state = mergeStates(state, remoteNorm);
+            saveState({ triggerSync: false, preserveUpdatedAt: true });
+            applyLoadedStateToUI(false);
+          } else if (syncDirty || remoteNorm.updatedAt !== state.updatedAt || remoteCount !== localCount) {
             state = mergeStates(state, remoteNorm);
             saveState({ triggerSync: false, preserveUpdatedAt: true });
             await pushToCloud(state);
@@ -522,7 +553,10 @@
       }
 
       syncConfig.lastSyncedAt = Date.now();
+      syncConfig.rateLimitedUntil = 0;
       saveSyncConfig();
+      syncDirty = false;
+      pendingChanges = 0;
       syncStatus = "synced";
       updateSyncIndicator();
       refreshSyncModalUI();
@@ -546,13 +580,34 @@
   }
 
   function scheduleAutoSync(forcePush = false) {
-    clearTimeout(syncDebounceTimer);
+    syncDirty = true;
+    pendingChanges++;
     if (forcePush) pendingForcePush = true;
+    if (syncStatus !== "syncing" && syncStatus !== "error") {
+      syncStatus = "pending";
+      updateSyncIndicator();
+    }
+
+    // If currently in GitHub rate-limit cooldown, don't hammer the API
+    if (syncConfig.rateLimitedUntil && Date.now() < syncConfig.rateLimitedUntil) {
+      return;
+    }
+
+    clearTimeout(syncDebounceTimer);
+    const elapsed = Date.now() - (syncConfig.lastSyncedAt || 0);
+    const minWait = Math.max(0, AUTO_SYNC_MIN_INTERVAL_MS - elapsed);
+    let delay = forcePush
+      ? Math.max(3000, minWait)
+      : Math.max(AUTO_SYNC_DEBOUNCE_MS, minWait);
+    if (!forcePush && pendingChanges >= AUTO_SYNC_BATCH_THRESHOLD && minWait === 0) {
+      delay = 1500;
+    }
+
     syncDebounceTimer = setTimeout(() => {
       const mode = pendingForcePush ? "push" : "smart";
       pendingForcePush = false;
-      runSync(mode, true);
-    }, 3000);
+      runSync(mode, true, { isAuto: true });
+    }, delay);
   }
 
   function encodeSyncPayload(obj) {
@@ -812,7 +867,7 @@
     currentIndex = resolveInitialIndex(currentList, cat, resetPos);
     multiDraft.clear();
     if (persist && (catChanged || resetPos)) {
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
     }
 
     // Update active tab UI
@@ -836,7 +891,7 @@
     }
     currentMode = mode;
     state.lastMode = mode;
-    saveState();
+    saveState({ triggerSync: false, preserveUpdatedAt: true });
 
     document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
       btn.classList.toggle("active", btn.dataset.mode === mode);
@@ -939,7 +994,7 @@
     const posKey = getPosKey(currentCat);
     if (persist && !mockExam && !quickSession && currentMode !== "random" && !state.settings.onlyUnanswered && state.positions[posKey] !== currentIndex) {
       state.positions[posKey] = currentIndex;
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
     }
 
     // Header tags
@@ -1311,7 +1366,7 @@
       document.querySelectorAll("#modeSwitch .seg-btn").forEach((btn) => {
         btn.classList.toggle("active", btn.dataset.mode === "practice");
       });
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
     }
     if (fromModal) closeModal("sheetModal");
     renderCurrentQuestion();
@@ -2053,7 +2108,7 @@
       }
       currentTopic = e.target.value || "all";
       state.lastTopic = currentTopic;
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
       switchCategory(currentCat, true);
       if (currentTopic !== "all") showToast(`已筛选专题：${currentTopic}`);
     });
@@ -2065,7 +2120,7 @@
         return;
       }
       state.settings.onlyUnanswered = !state.settings.onlyUnanswered;
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
       updateOnlyUnansweredUI();
       if (currentCat === "unanswered" && !state.settings.onlyUnanswered) {
         switchCategory("all", false);
@@ -2372,7 +2427,7 @@
 
     $("btnTheme").addEventListener("click", () => {
       state.settings.theme = state.settings.theme === "dark" ? "light" : "dark";
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
       applyTheme();
     });
 
@@ -2395,18 +2450,18 @@
       const btn = e.target.closest(".seg-btn");
       if (!btn || !btn.dataset.fsize) return;
       state.settings.fontSize = btn.dataset.fsize;
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
       applyFontSize();
     });
     $("optAutoNext").addEventListener("change", (e) => {
       state.settings.autoNext = e.target.checked;
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
     });
     $("optWrongRemoveStreak").addEventListener("change", (e) => {
       const val = Math.max(0, Math.min(3, parseInt(e.target.value, 10) || 0));
       state.settings.wrongRemoveStreak = val;
       state.settings.autoRemoveWrong = val > 0;
-      saveState();
+      saveState({ triggerSync: false, preserveUpdatedAt: true });
       renderCurrentQuestion({ persist: false });
     });
 
@@ -2527,12 +2582,17 @@
     });
   }
 
-  // Auto sync when tab regains focus (with 15s cooldown to avoid excessive requests)
+  // Auto sync on visibility change: flush unsynced changes when leaving, pull with 3-min cooldown when returning
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && isSyncConfigured()) {
-      const elapsed = Date.now() - (syncConfig.lastSyncedAt || 0);
-      if (elapsed > 15000) {
-        runSync("smart", true);
+    if (!isSyncConfigured()) return;
+    const elapsed = Date.now() - (syncConfig.lastSyncedAt || 0);
+    if (document.visibilityState === "hidden") {
+      if (syncDirty && elapsed > 15000) {
+        runSync(pendingForcePush ? "push" : "smart", true, { isAuto: true });
+      }
+    } else if (document.visibilityState === "visible") {
+      if (elapsed > VISIBILITY_PULL_COOLDOWN_MS) {
+        runSync("smart", true, { isAuto: true });
       }
     }
   });
@@ -2548,6 +2608,6 @@
   });
   switchCategory(currentCat, false, { persist: false });
   if (isSyncConfigured()) {
-    runSync("smart", !importedFromLink);
+    runSync("smart", !importedFromLink, { isAuto: !importedFromLink });
   }
 })();
