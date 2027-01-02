@@ -9,7 +9,7 @@
   <title>实验动物学题库 · 智能刷题系统</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧬</text></svg>" />
-  <link rel="stylesheet" href="styles.css?v=6" />
+  <link rel="stylesheet" href="styles.css?v=7" />
 </head>
 <body>
   <div id="app" class="app-shell">
@@ -116,6 +116,7 @@
             <span class="q-type-tag" id="qTypeTag">判断题</span>
             <span class="q-topic-tag hidden" id="qTopicTag"></span>
             <span class="q-streak-tag hidden" id="qStreakTag"></span>
+            <span class="q-attempt-tag hidden" id="qAttemptTag"></span>
             <span class="q-num" id="qNum">第 1 题</span>
             <span class="q-orig-num" id="qOrigNum">原题号 #1</span>
           </div>
@@ -235,6 +236,11 @@
       </div>
       <div class="modal-body">
         <div class="stats-grid" id="statsGrid"></div>
+
+        <div class="settings-section">
+          <h4>📌 各题型正确率与刷题统计</h4>
+          <div class="type-stats-list" id="typeStatsList"></div>
+        </div>
 
         <div class="settings-section">
           <h4>📚 各专题掌握度与薄弱项</h4>
@@ -560,6 +566,6 @@
 
   <!-- Question Bank Data (Loaded via script tag so it works offline via file://) -->
   <script src="data/questions.js?v=4"></script>
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

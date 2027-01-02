@@ -266,6 +266,18 @@
     return out;
   }
 
+  function getRecordCounts(rec) {
+    if (!rec) return { attempts: 0, correctCount: 0, wrongCount: 0 };
+    const wrongCount = Number(rec.wrongCount) || 0;
+    const correctCount = typeof rec.correctCount === "number"
+      ? rec.correctCount
+      : (rec.isCorrect ? 1 : 0);
+    const attempts = typeof rec.attempts === "number"
+      ? Math.max(rec.attempts, correctCount + wrongCount)
+      : Math.max(1, correctCount + wrongCount);
+    return { attempts, correctCount, wrongCount };
+  }
+
   function mergeStates(localRaw, remoteRaw) {
     const local = normalizeState(localRaw);
     const remote = normalizeState(remoteRaw);
@@ -279,9 +291,16 @@
         mergedRecords[id] = rRec;
       } else {
         const latest = (rRec.updatedAt || 0) >= (lRec.updatedAt || 0) ? rRec : lRec;
+        const lc = getRecordCounts(lRec);
+        const rc = getRecordCounts(rRec);
+        const wrongCount = Math.max(lc.wrongCount, rc.wrongCount);
+        const correctCount = Math.max(lc.correctCount, rc.correctCount);
+        const attempts = Math.max(lc.attempts, rc.attempts, wrongCount + correctCount);
         mergedRecords[id] = {
           ...latest,
-          wrongCount: Math.max(lRec.wrongCount || 0, rRec.wrongCount || 0),
+          attempts,
+          correctCount,
+          wrongCount,
         };
       }
     }
@@ -946,6 +965,19 @@
       streakTag.classList.add("hidden");
     }
 
+    const attemptTag = $("qAttemptTag");
+    if (attemptTag) {
+      const histRec = state.records[q.id];
+      if (!mockExam && histRec) {
+        const cnt = getRecordCounts(histRec);
+        attemptTag.textContent = `刷 ${cnt.attempts} 次 · 对 ${cnt.correctCount} 次`;
+        attemptTag.classList.toggle("is-perfect", cnt.attempts > 0 && cnt.correctCount === cnt.attempts);
+        attemptTag.classList.remove("hidden");
+      } else {
+        attemptTag.classList.add("hidden");
+      }
+    }
+
     $("qNum").textContent = `第 ${currentIndex + 1} / ${list.length} 题`;
     $("qOrigNum").textContent = `原题号 #${q.num}`;
 
@@ -1142,13 +1174,18 @@
     }
 
     const prev = state.records[q.id];
-    const wrongCount = (prev ? prev.wrongCount || 0 : 0) + (isCorrect ? 0 : 1);
+    const prevCnt = getRecordCounts(prev);
+    const attempts = prevCnt.attempts + 1;
+    const correctCount = prevCnt.correctCount + (isCorrect ? 1 : 0);
+    const wrongCount = prevCnt.wrongCount + (isCorrect ? 0 : 1);
     if (redoIds.delete(q.id)) {
       saveRedoIds();
     }
     state.records[q.id] = {
       selected: normalized,
       isCorrect,
+      attempts,
+      correctCount,
       wrongCount,
       updatedAt: Date.now(),
     };
@@ -1397,46 +1434,105 @@
     const correct = recs.filter((r) => r.isCorrect).length;
     const acc = done ? Math.round((correct / done) * 100) + "%" : "--";
 
-    const byType = (t) => {
-      const qs = ALL_QUESTIONS.filter((q) => q.type === t);
-      const d = qs.filter((q) => state.records[q.id]).length;
-      const c = qs.filter((q) => state.records[q.id]?.isCorrect).length;
-      return { total: qs.length, done: d, acc: d ? Math.round((c / d) * 100) + "%" : "--" };
-    };
-    const tf = byType("tf");
-    const sc = byType("single");
-    const mc = byType("multi");
+    let totalAttempts = 0;
+    let totalCorrectCnt = 0;
+    let totalWrongCnt = 0;
+    recs.forEach((r) => {
+      const c = getRecordCounts(r);
+      totalAttempts += c.attempts;
+      totalCorrectCnt += c.correctCount;
+      totalWrongCnt += c.wrongCount;
+    });
+    const totalAcc = totalAttempts ? Math.round((totalCorrectCnt / totalAttempts) * 100) + "%" : "--";
 
     $("statsGrid").innerHTML = `
       <div class="stat-card">
         <div class="stat-label">总刷题进度</div>
         <div class="stat-value">${done} / ${total}</div>
-        <div class="stat-sub">完成度 ${total ? Math.round((done / total) * 100) : 0}%</div>
+        <div class="stat-sub">完成度 ${total ? Math.round((done / total) * 100) : 0}% · 未做 ${Math.max(0, total - done)} 题</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">综合正确率</div>
+        <div class="stat-label">累计刷题 / 答对次数</div>
+        <div class="stat-value">${totalAttempts} 次</div>
+        <div class="stat-sub">答对 ${totalCorrectCnt} 次 · 答错 ${totalWrongCnt} 次</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">当前正确率（按题）</div>
         <div class="stat-value">${acc}</div>
         <div class="stat-sub">错题本 ${state.wrongBook.length} 题 · 收藏 ${state.stars.length} 题</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">判断题</div>
-        <div class="stat-value">${tf.done} / ${tf.total}</div>
-        <div class="stat-sub">正确率 ${tf.acc}</div>
-      </div>
-      <div class="stat-card">
-        <div class="stat-label">单选题 / 多选题</div>
-        <div class="stat-value">${sc.done} / ${mc.done}</div>
-        <div class="stat-sub">单选 ${sc.acc} · 多选 ${mc.acc}</div>
+        <div class="stat-label">累计正确率（按次）</div>
+        <div class="stat-value">${totalAcc}</div>
+        <div class="stat-sub">含重复刷题与模拟考记录</div>
       </div>
     `;
+
+    // Detailed stats per question type (tf, single, multi)
+    const typeListEl = $("typeStatsList");
+    if (typeListEl) {
+      const typeOrder = ["tf", "single", "multi"];
+      typeListEl.innerHTML = typeOrder
+        .map((t) => {
+          const qs = ALL_QUESTIONS.filter((q) => q.type === t);
+          let d = 0;
+          let curCorrect = 0;
+          let att = 0;
+          let corCnt = 0;
+          qs.forEach((q) => {
+            const rec = state.records[q.id];
+            if (rec) {
+              d++;
+              if (rec.isCorrect) curCorrect++;
+              const c = getRecordCounts(rec);
+              att += c.attempts;
+              corCnt += c.correctCount;
+            }
+          });
+          const curWrong = d - curCorrect;
+          const pct = qs.length ? Math.round((d / qs.length) * 100) : 0;
+          const curAccNum = d ? Math.round((curCorrect / d) * 100) : null;
+          const attAccNum = att ? Math.round((corCnt / att) * 100) : null;
+          const accCls = curAccNum === null ? "" : (curAccNum < 70 ? "is-weak" : (curAccNum < 85 ? "is-mid" : "is-good"));
+          return `
+            <div class="type-stat-card">
+              <div class="type-stat-head">
+                <div class="type-stat-title">
+                  <span class="q-type-tag type-${t}">${TYPE_LABELS[t]}</span>
+                  <span class="type-stat-done">已做 ${d} / ${qs.length}（${pct}%）</span>
+                </div>
+                <span class="type-stat-acc ${accCls}">正确率 ${curAccNum === null ? "--" : curAccNum + "%"}</span>
+              </div>
+              <div class="topic-bar-track"><div class="topic-bar-fill" style="width:${pct}%"></div></div>
+              <div class="type-stat-details">
+                <span>当前：对 ${curCorrect} 题 · 错 ${curWrong} 题</span>
+                <span>累计：刷 ${att} 次 · 对 ${corCnt} 次（${attAccNum === null ? "--" : attAccNum + "%"}）</span>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
 
     // Topic mastery & weak points
     const topicRows = ALL_TOPICS.map((t) => {
       const qs = ALL_QUESTIONS.filter((q) => q.topic === t);
-      const d = qs.filter((q) => state.records[q.id]).length;
-      const c = qs.filter((q) => state.records[q.id]?.isCorrect).length;
+      let d = 0;
+      let c = 0;
+      let att = 0;
+      let corCnt = 0;
+      qs.forEach((q) => {
+        const rec = state.records[q.id];
+        if (rec) {
+          d++;
+          if (rec.isCorrect) c++;
+          const cnt = getRecordCounts(rec);
+          att += cnt.attempts;
+          corCnt += cnt.correctCount;
+        }
+      });
       const accNum = d ? Math.round((c / d) * 100) : null;
-      return { topic: t, total: qs.length, done: d, correct: c, accNum };
+      return { topic: t, total: qs.length, done: d, correct: c, att, corCnt, accNum };
     });
     // Sort weakest first (answered with lowest accuracy first, then unanswered)
     topicRows.sort((a, b) => {
@@ -1459,6 +1555,7 @@
           <span class="topic-stat-name">${escapeHtml(r.topic)}</span>
           <div class="topic-stat-meta">
             <span>已做 ${r.done}/${r.total}</span>
+            <span>刷${r.att}/对${r.corCnt}</span>
             <span class="topic-stat-acc ${accCls}">正确率 ${r.accNum === null ? "--" : r.accNum + "%"}</span>
             <button class="btn btn-secondary btn-sm js-drill-topic" style="padding:3px 8px;font-size:11.5px;">专刷</button>
           </div>
@@ -1586,10 +1683,15 @@
       const ans = mockExam.answers[q.id];
       if (ans) {
         const prev = state.records[q.id];
-        const wrongCount = (prev ? prev.wrongCount || 0 : 0) + (ans.isCorrect ? 0 : 1);
+        const prevCnt = getRecordCounts(prev);
+        const attempts = prevCnt.attempts + 1;
+        const correctCount = prevCnt.correctCount + (ans.isCorrect ? 1 : 0);
+        const wrongCount = prevCnt.wrongCount + (ans.isCorrect ? 0 : 1);
         state.records[q.id] = {
           selected: ans.selected,
           isCorrect: ans.isCorrect,
+          attempts,
+          correctCount,
           wrongCount,
           updatedAt: nowTs,
         };
